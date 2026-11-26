@@ -1,0 +1,22 @@
+{
+  "name": "mf-interactive",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node dist/serve.mjs --open",
+    "lan": "node dist/serve.mjs --lan",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@fontsource/ibm-plex-mono": "5.3.0",
+    "@fontsource/montserrat": "5.3.0",
+    "@mediapipe/tasks-vision": "0.10.32",
+    "jsqr": "1.4.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

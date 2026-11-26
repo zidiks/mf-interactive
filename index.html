@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#fbfcfe">
+    <title>MF Interactive · Минская Фармация</title>
+    <link rel="icon" type="image/svg+xml" href="./assets/art/favicon.svg">
+    <link rel="stylesheet" href="./assets/styles.css">
+    <script type="module" src="./assets/main.js"></script>
+  </head>
+  <body>
+    <div id="stage" data-mode="idle">
+      <canvas id="ascii-bg" aria-hidden="true"></canvas>
+      <main id="scenes" aria-label="Интерактивный стенд"></main>
+      <canvas id="pulse" hidden aria-hidden="true"></canvas>
+      <img id="logo" src="./assets/art/logo.png" width="154" height="43" alt="Минская Фармация">
+
+      <div id="qr-guide" aria-hidden="true">
+        <div class="qr-shadow">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M2 2h7v7H2z M15 2h7v7h-7z M2 15h7v7H2z M16 15h3v3h-3z M20 19h2v3h-2z M13 20h4v2h-4z"/>
+          </svg>
+        </div>
+        <svg class="qr-corners" width="132" height="144" viewBox="0 0 132 144" aria-hidden="true">
+          <path d="M4 29V13a9 9 0 0 1 9-9h16m74 0h16a9 9 0 0 1 9 9v16m0 86v16a9 9 0 0 1-9 9h-16m-74 0H13a9 9 0 0 1-9-9v-16"/>
+          <circle cx="66" cy="72" r="3"/>
+        </svg>
+        <div class="input-status">
+          <span id="qr-status"></span>
+          <progress id="qr-progress" max="1" value="0" aria-label="Удержание карточки"></progress>
+        </div>
+      </div>
+
+      <div id="hand-cursor" aria-hidden="true" hidden>
+        <svg class="cursor-ring" width="54" height="54" viewBox="0 0 54 54">
+          <circle class="ring-track" cx="27" cy="27" r="22"/>
+          <circle class="ring-fill" cx="27" cy="27" r="22"/>
+        </svg>
+        <span class="cursor-core"></span>
+        <span class="cursor-label" id="cursor-label"></span>
+      </div>
+
+      <div id="gesture-dock" hidden aria-hidden="true">
+        <span class="dock-dot" id="dock-dot"></span>
+        <span class="dock-state" id="dock-state">Камера готова</span>
+        <span class="dock-sep">·</span>
+        <span class="dock-hint" id="gesture-hint">поднесите QR или руку</span>
+      </div>
+
+      <aside id="camera-debug" aria-label="Отладка камеры и жестов">
+        <canvas id="debug-canvas" width="236" height="148"></canvas>
+        <div class="debug-bar">
+          <span class="debug-dot" id="debug-dot"></span>
+          <span class="debug-mode mono" id="debug-mode">CAMERA · INIT</span>
+        </div>
+      </aside>
+
+      <div id="gesture-toast" role="status" aria-live="polite" hidden></div>
+      <p id="message" role="status" aria-live="polite" hidden></p>
+
+      <section id="calibration" aria-labelledby="calibration-title" hidden>
+        <h1 id="calibration-title">Калибровка камеры</h1>
+        <p>Выберите край экрана и сдвиньте указатель к камере на рамке.</p>
+        <div class="calibration-preview" aria-hidden="true">
+          <span class="preview-label">Экран стенда</span>
+          <div id="camera-preview" class="camera-indicator" data-active="true">
+            <svg width="24" height="18" viewBox="0 0 24 18"><path d="M5 13l7-7 7 7"/></svg>
+            <span>Камера</span>
+          </div>
+        </div>
+        <div class="calibration-panel">
+          <h2>Край и положение</h2>
+          <output id="coordinates"></output>
+          <dl>
+            <dt>Tab</dt><dd>Сменить сторону</dd>
+            <dt>← ↑ ↓ →</dt><dd>Сдвинуть вдоль края</dd>
+            <dt>Enter</dt><dd>Сохранить</dd>
+            <dt>Esc</dt><dd>Выйти без сохранения</dd>
+          </dl>
+          <h3>Открытие настроек</h3>
+          <p class="shortcut">Ctrl + Alt + K</p>
+          <p id="diagnostics" class="diagnostics" aria-live="polite"></p>
+        </div>
+      </section>
+    </div>
+    <div id="camera-point" class="camera-indicator" hidden aria-hidden="true">
+      <svg width="24" height="18" viewBox="0 0 24 18"><path d="M5 13l7-7 7 7"/></svg>
+      <span>Камера</span>
+    </div>
+  </body>
+</html>

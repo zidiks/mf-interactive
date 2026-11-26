@@ -1,0 +1,475 @@
+import { Camera } from './camera.js';
+import { GestureEngine } from './gestures.js';
+import { CardReader, MODULES, moduleForCode } from './modules.js';
+import { CAMERA_EDGES, clampPoint, readPoint, savePoint, Stage } from './stage.js';
+
+const root = document.querySelector('#stage');
+const message = root.querySelector('#message');
+const calibration = root.querySelector('#calibration');
+const diagnostics = root.querySelector('#diagnostics');
+const debugCanvas = root.querySelector('#debug-canvas');
+const debugCtx = debugCanvas?.getContext('2d');
+const debugDot = root.querySelector('#debug-dot');
+const debugMode = root.querySelector('#debug-mode');
+const gestures = new GestureEngine({ width: window.innerWidth, height: window.innerHeight });
+const card = new CardReader();
+const status = { camera: 'loading', vision: 'pending', hands: 'pending' };
+const CARD_CONFIRMED_MS = 80;
+const QR_MISS_GRACE_MS = 420;
+const BUTTON_DWELL_MS = 680;
+const cameraMessages = {
+  denied: 'Разрешите доступ к камере в браузере и обновите страницу.',
+  unavailable: 'Камера недоступна. Подключите камеру к ноутбуку.',
+  failed: 'Не удалось открыть камеру. Проверьте запуск стенда и разрешения браузера.',
+};
+
+let point = readPoint();
+let draft = null;
+let topic = null;
+let step = 0;
+let currentMode = 'idle';
+let noticeTimer = null;
+let cardLaunchTimer = null;
+let lastHandState = null;
+let lastMotionState = null;
+let lastQrDebug = '';
+let lastQrHitAt = -Infinity;
+let lastQrPose = null;
+let lastWaveFlash = '';
+let lastWaveFlashUntil = 0;
+let hoveredButton = null;
+let buttonDwellStart = 0;
+
+const stage = new Stage(root, {
+  onOpenTopic: next => openTopic(next),
+  onExitTopic: () => exitToIdle(),
+  onResize: (w, h) => {
+    gestures.width = w;
+    gestures.height = h;
+  },
+});
+
+function clearHoveredButton() {
+  if (hoveredButton) {
+    hoveredButton.classList.remove('hand-hover');
+    hoveredButton = null;
+  }
+  buttonDwellStart = 0;
+}
+
+function resetCardFeedback(resetReader = false) {
+  if (cardLaunchTimer !== null) {
+    clearTimeout(cardLaunchTimer);
+    cardLaunchTimer = null;
+    resetReader = true;
+  }
+  if (resetReader) card.reset();
+  camera.setCardTracking(false);
+  stage.setCard(null);
+}
+
+function setStatus(kind, value, detail) {
+  if (status[kind] === value) return;
+  status[kind] = value;
+  root.dataset[kind] = value;
+  if (detail && value === 'error') {
+    console.warn(kind, detail);
+  }
+  if ((kind === 'hands' && value === 'error') || (kind === 'camera' && value !== 'ready')) {
+    gestures.reset();
+    lastHandState = null;
+    clearHoveredButton();
+    stage.setHandCursor(null, null);
+  }
+  if ((kind === 'camera' && value !== 'ready') || (kind === 'vision' && value === 'error')) {
+    resetCardFeedback(true);
+  }
+  renderFeedback();
+}
+
+function renderFeedback() {
+  const isCalibration = currentMode === 'calibration';
+  const cardVisible = root.dataset.qr !== 'idle';
+  const handPresent = Boolean(lastHandState?.present) && !cardVisible;
+
+  stage.setCameraActive(currentMode === 'transition' || handPresent || cardVisible);
+
+  // Dock status & contextual micro-hints
+  let dockText = 'Ожидание камеры';
+  let dockTone = 'muted';
+  if (status.camera === 'ready') {
+    if (cardVisible) {
+      dockText = 'QR-карточка в кадре';
+      dockTone = 'active';
+    } else if (handPresent) {
+      dockText = lastHandState.mode === 'pinch'
+        ? 'Щипок · выбор'
+        : lastHandState.mode === 'fist'
+          ? 'Кулак · назад'
+          : 'Ладонь активна';
+      dockTone = 'active';
+    } else if (status.hands === 'ready') {
+      dockText = 'Жесты и QR активны';
+      dockTone = 'ready';
+    } else {
+      dockText = 'Загрузка трекинга рук…';
+      dockTone = 'ready';
+    }
+  } else if (status.camera !== 'loading') {
+    dockText = 'Демо-режим (мышь и клавиши)';
+    dockTone = 'muted';
+  }
+
+  let hintText = 'QR-карточка · ладонь курсор · щипок открыть';
+  if (currentMode === 'module' && topic?.interactive === 'map') {
+    hintText = 'рука влево/вправо · прокрутка районов · щипок · точки · кулак / ↑ выход';
+  } else if (currentMode === 'module') {
+    hintText = '← → экраны · кулак или ↑ на главную';
+  }
+  stage.setDockStatus(dockText, hintText, dockTone);
+
+  const warning = cameraMessages[status.camera] ||
+    (status.vision === 'error' ? 'Обработка камеры недоступна. Перезапустите стенд.' : '');
+  const diagnosticText = warning ?
+    warning + (status.camera === 'denied' ? ' Клавиша R повторяет попытку.' : '') :
+    status.hands === 'error' ? 'Жесты недоступны. Считывание QR работает.' :
+      status.camera === 'ready' ? 'Камера подключена.' : 'Ожидание камеры.';
+  if (diagnostics.textContent !== diagnosticText) diagnostics.textContent = diagnosticText;
+  if (noticeTimer) return;
+  message.hidden = true;
+}
+
+function setMode(mode) {
+  currentMode = mode;
+  root.dataset.mode = mode;
+  calibration.hidden = mode !== 'calibration';
+  stage.scenes.inert = mode === 'calibration';
+  resetCardFeedback(mode === 'calibration');
+  gestures.reset();
+  lastHandState = null;
+  clearHoveredButton();
+  stage.setHandCursor(null, null);
+  camera.setMode(mode === 'calibration' || mode === 'transition' ? 'off' : 'interactive');
+  renderFeedback();
+}
+
+function openTopic(next) {
+  if (!next) return;
+  topic = next;
+  step = 0;
+  clearHoveredButton();
+  setMode('transition');
+  camera.prepareHands();
+  stage.transition(topic, point, () => setMode('module'));
+}
+
+function exitToIdle() {
+  if (!topic) return;
+  topic = null;
+  step = 0;
+  card.reset();
+  clearHoveredButton();
+  stage.show(null);
+  setMode('idle');
+  stage.flashGesture('↑ Главный экран', 'blue');
+}
+
+function hitTestInteractiveButton(stageCursor, now) {
+  if (!stageCursor) {
+    clearHoveredButton();
+    return null;
+  }
+  const clientX = stageCursor.x;
+  const clientY = stageCursor.y;
+
+  const buttons = [...stage.scenes.querySelectorAll('[data-interactive="true"]:not([hidden])')];
+  let best = null;
+  let bestDist = 42;
+  for (const btn of buttons) {
+    const r = btn.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    const dx = Math.max(r.left - clientX, 0, clientX - r.right);
+    const dy = Math.max(r.top - clientY, 0, clientY - r.bottom);
+    const dist = Math.hypot(dx, dy);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = { btn, rect: r };
+    }
+  }
+
+  if (!best) {
+    clearHoveredButton();
+    return null;
+  }
+
+  if (hoveredButton !== best.btn) {
+    clearHoveredButton();
+    hoveredButton = best.btn;
+    hoveredButton.classList.add('hand-hover');
+    buttonDwellStart = now;
+  }
+
+  const dwellProgress = Math.min(1, (now - buttonDwellStart) / BUTTON_DWELL_MS);
+  return {
+    btn: best.btn,
+    snap: {
+      x: best.rect.left + best.rect.width / 2,
+      y: best.rect.top + best.rect.height / 2,
+      dwellProgress,
+      label: best.btn.textContent.trim().slice(0, 26),
+    },
+  };
+}
+
+function readSample({ kind, time, result }) {
+  if ((currentMode !== 'idle' && currentMode !== 'module') || cardLaunchTimer !== null) return;
+
+  if (kind === 'qr') {
+    if (result?.code) {
+      lastQrDebug = result.code;
+      lastQrHitAt = time;
+      lastQrPose = result.pose;
+      const recognized = moduleForCode(result.code);
+      const accepted = card.read(result.code, time);
+      const isHomeQr = recognized?.id === 'home';
+      const actionable = Boolean(recognized && (isHomeQr ? Boolean(topic) : recognized.id !== topic?.id));
+      camera.setCardTracking(actionable);
+      stage.setCard(actionable ? result.pose : null, actionable ? card.progress : 0);
+      if (recognized) camera.deferHands(time + 550);
+      if (accepted && actionable) {
+        cardLaunchTimer = setTimeout(() => {
+          cardLaunchTimer = null;
+          if (accepted.id === 'home') exitToIdle();
+          else openTopic(accepted);
+        }, CARD_CONFIRMED_MS);
+      }
+      renderFeedback();
+    } else if (time - lastQrHitAt > QR_MISS_GRACE_MS) {
+      // Only reset QR hold after 420ms of consecutive misses (tolerates phone screen glare/autofocus flicker!)
+      card.read(null, time);
+      camera.setCardTracking(false);
+      stage.setCard(null, 0);
+      renderFeedback();
+    }
+    return;
+  }
+
+  if (time - card.lastSeenAt < 500 || currentMode !== 'module') return;
+
+  if (kind === 'motion') {
+    lastMotionState = result;
+    const cmd = result?.command;
+    if (cmd === 'left' || cmd === 'right') {
+      lastWaveFlash = cmd === 'left' ? 'WAVE ←' : 'WAVE →';
+      lastWaveFlashUntil = time + 900;
+      if (currentMode === 'module' && stage.mapView) {
+        stage.mapView.stepDistrict(cmd === 'left' ? 1 : -1);
+      } else if (currentMode === 'module' && topic) {
+        const nextStep = cmd === 'left' ? 1 : 0;
+        if (nextStep !== step) {
+          step = nextStep;
+          stage.show(topic, step);
+          stage.flashGesture(cmd === 'left' ? '← Далее' : '→ Назад', 'blue');
+        }
+      }
+    }
+    return;
+  }
+}
+
+const camera = new Camera({ onSample: readSample, onStatus: setStatus });
+
+// Bottom-left live camera + MediaPipe hand landmarks debug overlay
+const HAND_CONNECTIONS = [
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [0, 5], [5, 6], [6, 7], [7, 8],
+  [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16],
+  [13, 17], [17, 18], [18, 19], [19, 20],
+  [0, 17],
+];
+
+let lastDebugFrame = 0;
+function renderCameraDebug(now) {
+  requestAnimationFrame(renderCameraDebug);
+  if (!debugCtx || currentMode === 'calibration' || now - lastDebugFrame < 50) return;
+  lastDebugFrame = now;
+
+  const w = debugCanvas.width;
+  const h = debugCanvas.height;
+  debugCtx.clearRect(0, 0, w, h);
+
+  if (camera.ready && camera.video.videoWidth > 0) {
+    const vid = camera.video;
+    const vw = vid.videoWidth;
+    const vh = vid.videoHeight;
+    // Draw mirrored cover video frame
+    const scale = Math.max(w / vw, h / vh);
+    const dw = vw * scale;
+    const dh = vh * scale;
+    const dx = (w - dw) * 0.5;
+    const dy = (h - dh) * 0.5;
+    debugCtx.save();
+    debugCtx.translate(w, 0);
+    debugCtx.scale(-1, 1);
+    debugCtx.drawImage(vid, dx, dy, dw, dh);
+    debugCtx.restore();
+
+    // Subtle dark scrim for landmark contrast
+    debugCtx.fillStyle = 'rgba(15, 23, 42, 0.18)';
+    debugCtx.fillRect(0, 0, w, h);
+  } else {
+    debugCtx.fillStyle = '#0f172a';
+    debugCtx.fillRect(0, 0, w, h);
+    debugCtx.font = '400 11px "IBM Plex Mono", Consolas, monospace';
+    debugCtx.textAlign = 'center';
+    debugCtx.textBaseline = 'middle';
+    debugCtx.fillStyle = 'rgba(148, 163, 184, 0.78)';
+    debugCtx.fillText(status.camera === 'loading' ? 'КАМЕРА ЗАГРУЖАЕТСЯ…' : 'КАМЕРА НЕ ПОДКЛЮЧЕНА', w * 0.5, h * 0.5);
+  }
+
+  // Draw active detection frame guide
+  debugCtx.strokeStyle = 'rgba(56, 163, 232, 0.28)';
+  debugCtx.lineWidth = 1;
+  debugCtx.strokeRect(w * 0.14, h * 0.14, w * 0.72, h * 0.72);
+
+  // Draw live optical-flow motion pixels & wave centroid in debug window
+  const motion = lastMotionState;
+  if (motion?.mask && camera.ready) {
+    const cellW = w / motion.w;
+    const cellH = h / motion.h;
+    debugCtx.fillStyle = 'rgba(56, 163, 232, 0.48)';
+    for (let y = 0; y < motion.h; y++) {
+      const row = y * motion.w;
+      for (let x = 0; x < motion.w; x++) {
+        if (motion.mask[row + x]) {
+          debugCtx.fillRect(x * cellW, y * cellH, cellW, cellH);
+        }
+      }
+    }
+    if (motion.active) {
+      const mx = motion.cx * w;
+      const my = motion.cy * h;
+      debugCtx.strokeStyle = '#ffffff';
+      debugCtx.lineWidth = 1.6;
+      debugCtx.beginPath();
+      debugCtx.arc(mx, my, 7, 0, Math.PI * 2);
+      debugCtx.stroke();
+      debugCtx.fillStyle = '#0b84c8';
+      debugCtx.beginPath();
+      debugCtx.arc(mx, my, 3.2, 0, Math.PI * 2);
+      debugCtx.fill();
+    }
+  }
+
+  // Update bottom debug status label
+  const waveActive = now < lastWaveFlashUntil;
+  const qrRecent = now - lastQrHitAt < 900;
+  const tone = waveActive || qrRecent || motion?.active ? 'active' : status.camera === 'ready' ? 'ready' : 'muted';
+  if (debugDot.dataset.tone !== tone) debugDot.dataset.tone = tone;
+  const label = qrRecent
+    ? `QR · ${lastQrDebug.slice(0, 18)}`
+    : waveActive
+      ? lastWaveFlash
+      : status.camera === 'ready'
+        ? (motion?.active ? `MOTION · ${Math.round(motion.mass * 100)}%` : 'READY · WAVE / QR')
+        : `CAM · ${status.camera.toUpperCase()}`;
+  if (debugMode.textContent !== label) debugMode.textContent = label;
+}
+requestAnimationFrame(renderCameraDebug);
+
+function openCalibration() {
+  stage.finishTransition();
+  draft = { ...point };
+  setMode('calibration');
+  stage.setPoint(draft);
+}
+
+function closeCalibration(commit) {
+  if (commit) point = draft;
+  draft = null;
+  stage.setPoint(point);
+  setMode(topic ? 'module' : 'idle');
+  if (commit && !savePoint(point)) {
+    message.textContent = 'Точка сохранена до закрытия страницы.';
+    message.hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      noticeTimer = null;
+      renderFeedback();
+    }, 3800);
+  }
+}
+
+const arrows = {
+  ArrowLeft: [-1, 0], ArrowRight: [1, 0],
+  ArrowUp: [0, -1], ArrowDown: [0, 1],
+};
+
+document.addEventListener('keydown', event => {
+  if (event.code === 'KeyK' && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey) {
+    event.preventDefault();
+    if (!event.repeat) {
+      if (draft) closeCalibration(false);
+      else openCalibration();
+    }
+    return;
+  }
+
+  if (draft) {
+    if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      event.preventDefault();
+      const index = CAMERA_EDGES.indexOf(draft.edge) + (event.shiftKey ? -1 : 1);
+      draft = { ...draft, edge: CAMERA_EDGES.at(index % CAMERA_EDGES.length) };
+      stage.setPoint(draft);
+    } else if (Object.hasOwn(arrows, event.key)) {
+      event.preventDefault();
+      const [dx, dy] = arrows[event.key];
+      const amount = event.shiftKey ? 0.05 : 0.01;
+      const horizontal = draft.edge === 'top' || draft.edge === 'bottom';
+      draft = clampPoint({ ...draft, offset: draft.offset + (horizontal ? dx : dy) * amount });
+      stage.setPoint(draft);
+    } else if (event.key === 'Enter' || event.key === 'Escape') {
+      event.preventDefault();
+      closeCalibration(event.key === 'Enter');
+    } else if (event.code === 'KeyR' && status.camera !== 'ready') {
+      camera.start();
+    }
+    return;
+  }
+
+  // Convenient keyboard shortcuts for testing & kiosk control
+  if (event.key === '1') openTopic(MODULES[0]);
+  else if (event.key === '2') openTopic(MODULES[1]);
+  else if (event.key === '3') openTopic(MODULES[2]);
+  else if (event.key === 'Escape' || event.key === 'Backspace') {
+    if (stage.mapView?.zoomed) stage.mapView.zoomOut();
+    else exitToIdle();
+  } else if (event.key === 'ArrowRight' && stage.mapView) {
+    stage.mapView.stepDistrict(1);
+  } else if (event.key === 'ArrowLeft' && stage.mapView) {
+    stage.mapView.stepDistrict(-1);
+  } else if (event.code === 'KeyR' && status.camera !== 'ready') {
+    camera.start();
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    gestures.reset();
+    lastHandState = null;
+    clearHoveredButton();
+    stage.setHandCursor(null, null);
+    resetCardFeedback(true);
+    renderFeedback();
+  }
+});
+
+window.addEventListener('pagehide', event => {
+  if (!event.persisted) camera.close();
+});
+
+stage.setPoint(point);
+stage.show(null);
+setMode('idle');
+camera.start();

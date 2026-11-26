@@ -1,0 +1,99 @@
+const modules = {
+  regions: {
+    id: 'regions',
+    name: 'Карта аптек области',
+    chip: 'Карта аптек области · 235',
+    title: ['СТРУКТУРА', 'АПТЕК'],
+    caption: '235 аптек в 23 районах Минской области',
+    width: 622,
+    interactive: 'map',
+  },
+  online: {
+    id: 'online',
+    name: 'Интернет-аптека',
+    chip: 'Интернет-аптека',
+    title: ['ИНТЕРНЕТ-', 'АПТЕКА'],
+    caption: 'Поиск наличия и бронирование лекарственных средств онлайн',
+    width: 612,
+    interactive: 'info',
+  },
+  rx: {
+    id: 'rx',
+    name: 'Электронные рецепты',
+    chip: 'Электронные рецепты',
+    title: ['ЭЛЕКТРОННЫЕ', 'РЕЦЕПТЫ'],
+    caption: 'Единый цифровой контур отпуска по электронному рецепту',
+    width: 571,
+    interactive: 'info',
+  },
+};
+
+export const HOME_MODULE = { id: 'home', name: 'Главный экран' };
+export const MODULES = Object.values(modules);
+const byCode = new Map([
+  ...MODULES.map(module => ['MF:1:' + module.id.toUpperCase(), module]),
+  ['MF:1:HOME', HOME_MODULE],
+]);
+const HOLD_MS = 500;
+const MAX_SAMPLE_GAP_MS = 480;
+
+export function moduleForCode(code) {
+  return byCode.get(code);
+}
+
+export function moduleById(id) {
+  return modules[id] || null;
+}
+
+export class CardReader {
+  #candidate = null;
+  #candidateAt = 0;
+  #accepted = null;
+  #seenAt = -Infinity;
+  #progress = 0;
+
+  get progress() {
+    return this.#progress;
+  }
+
+  reset() {
+    this.#candidate = null;
+    this.#accepted = null;
+    this.#seenAt = -Infinity;
+    this.#progress = 0;
+  }
+
+  read(code, now) {
+    const module = moduleForCode(code);
+    if (!module) {
+      this.#candidate = null;
+      this.#progress = 0;
+      if (now - this.#seenAt > 500) this.#accepted = null;
+      return null;
+    }
+
+    const gap = now - this.#seenAt;
+    this.#seenAt = now;
+    if (code === this.#accepted) {
+      this.#candidate = null;
+      this.#progress = 1;
+      return null;
+    }
+    if (this.#candidate !== code || gap > MAX_SAMPLE_GAP_MS) {
+      this.#candidate = code;
+      this.#candidateAt = now;
+      this.#progress = 0;
+      return null;
+    }
+
+    this.#progress = Math.min(1, (now - this.#candidateAt) / HOLD_MS);
+    if (this.#progress < 1) return null;
+    this.#candidate = null;
+    this.#accepted = code;
+    return module;
+  }
+
+  get lastSeenAt() {
+    return this.#seenAt;
+  }
+}

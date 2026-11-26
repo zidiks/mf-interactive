@@ -1,0 +1,10 @@
+MF Interactive
+
+Logo from the supplied MF Interactive Figma design. Screen illustrations use the
+same source geometry and dither patterns as the Figma artwork.
+Minsk region boundaries: geoBoundaries / CIESIN, Creative Commons Attribution 3.0.
+https://www.geoboundaries.org/
+
+Google MediaPipe Gesture Recognizer, model v1:
+https://developers.google.com/edge/mediapipe/solutions/vision/gesture_recognizer
+https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task

@@ -1,0 +1,9 @@
+.cache/
+.figma/
+.git/
+.idea/
+.vercel/
+dist/
+dist-web/
+node_modules/
+.env*

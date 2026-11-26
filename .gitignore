@@ -1,0 +1,7 @@
+/.cache/
+/.figma/
+/.idea/
+/.vercel/
+/dist/
+/dist-web/
+/node_modules/
