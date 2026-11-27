@@ -256,7 +256,7 @@ function readSample({ kind, time, result }) {
 
   if (time - card.lastSeenAt < 500 || currentMode !== 'module') return;
 
-  if (kind === 'motion') {
+  if (kind === 'pose') {
     lastMotionState = result;
     const cmd = result?.command;
     const speed = result?.speed ?? 0.55;
@@ -267,7 +267,6 @@ function readSample({ kind, time, result }) {
       if (currentMode === 'module' && stage.mapView) {
         stage.mapView.stepDistrict(cmd === 'left' ? 1 : -1);
       } else if (currentMode === 'module' && stage.fortuneView) {
-        // Wave left spins counter-clockwise (-1), wave right spins clockwise (+1); ignored while already spinning
         stage.fortuneView.spin(cmd === 'left' ? -1 : 1, speed);
       } else if (currentMode === 'module' && topic) {
         const nextStep = cmd === 'left' ? 1 : 0;
@@ -341,59 +340,70 @@ function renderCameraDebug(now) {
   debugCtx.lineWidth = 1;
   debugCtx.strokeRect(w * 0.14, h * 0.14, w * 0.72, h * 0.72);
 
-  // Draw background motion (muted) vs tracked foreground blob (bright blue + bounding box)
-  const motion = lastMotionState;
-  if (motion?.mask && camera.ready) {
-    const cellW = w / motion.w;
-    const cellH = h / motion.h;
-    const blob = motion.blobMask;
-    for (let y = 0; y < motion.h; y++) {
-      const row = y * motion.w;
-      for (let x = 0; x < motion.w; x++) {
-        const idx = row + x;
-        if (blob?.[idx]) {
-          debugCtx.fillStyle = 'rgba(56, 163, 232, 0.62)';
-          debugCtx.fillRect(x * cellW, y * cellH, cellW, cellH);
-        } else if (motion.mask[idx]) {
-          debugCtx.fillStyle = 'rgba(148, 163, 184, 0.22)';
-          debugCtx.fillRect(x * cellW, y * cellH, cellW, cellH);
-        }
-      }
-    }
-    if (motion.active && motion.bbox) {
-      debugCtx.strokeStyle = 'rgba(56, 163, 232, 0.85)';
-      debugCtx.lineWidth = 1.2;
-      debugCtx.strokeRect(
-        motion.bbox.x * w,
-        motion.bbox.y * h,
-        motion.bbox.w * w,
-        motion.bbox.h * h
-      );
-      const mx = motion.cx * w;
-      const my = motion.cy * h;
-      debugCtx.strokeStyle = '#ffffff';
-      debugCtx.lineWidth = 1.5;
+  // Draw upper-body pose skeleton (shoulders, elbows, wrists) in debug window — head is muted to show it's ignored!
+  const pose = lastMotionState;
+  const person = pose?.person;
+  if (person && camera.ready) {
+    const line = (a, b, color, lw = 2) => {
+      if (!a || !b || a.v < 0.35 || b.v < 0.35) return;
+      debugCtx.strokeStyle = color;
+      debugCtx.lineWidth = lw;
       debugCtx.beginPath();
-      debugCtx.arc(mx, my, 5.5, 0, Math.PI * 2);
+      debugCtx.moveTo(a.x * w, a.y * h);
+      debugCtx.lineTo(b.x * w, b.y * h);
       debugCtx.stroke();
-    }
+    };
+    const dot = (p, r, fill, stroke = null) => {
+      if (!p || p.v < 0.35) return;
+      debugCtx.fillStyle = fill;
+      debugCtx.beginPath();
+      debugCtx.arc(p.x * w, p.y * h, r, 0, Math.PI * 2);
+      debugCtx.fill();
+      if (stroke) {
+        debugCtx.strokeStyle = stroke;
+        debugCtx.lineWidth = 1.4;
+        debugCtx.stroke();
+      }
+    };
+
+    // Torso shoulder bar & arms
+    line(person.leftShoulder, person.rightShoulder, 'rgba(148, 163, 184, 0.7)', 1.8);
+    line(person.leftShoulder, person.leftElbow, 'rgba(56, 163, 232, 0.9)', 2);
+    line(person.leftElbow, person.leftWrist, 'rgba(56, 163, 232, 0.95)', 2.4);
+    line(person.rightShoulder, person.rightElbow, 'rgba(56, 163, 232, 0.9)', 2);
+    line(person.rightElbow, person.rightWrist, 'rgba(56, 163, 232, 0.95)', 2.4);
+
+    // Muted head dot (ignored for waves)
+    dot(person.nose, 3.2, 'rgba(148, 163, 184, 0.55)');
+    // Shoulders & elbows
+    dot(person.leftShoulder, 3, '#94a3b8');
+    dot(person.rightShoulder, 3, '#94a3b8');
+    dot(person.leftElbow, 3, '#38a3e8');
+    dot(person.rightElbow, 3, '#38a3e8');
+    // Tracked wrists (bright white + corporate blue ring)
+    dot(person.leftWrist, pose.activeHand === 'left' ? 5.5 : 4.2, '#ffffff', '#0b84c8');
+    dot(person.rightWrist, pose.activeHand === 'right' ? 5.5 : 4.2, '#ffffff', '#0b84c8');
   }
 
   // Update bottom debug status label
   const waveActive = now < lastWaveFlashUntil;
   const qrRecent = now - lastQrHitAt < 900;
-  const tone = waveActive || qrRecent || motion?.active ? 'active' : status.camera === 'ready' ? 'ready' : 'muted';
+  const tone = waveActive || qrRecent || person ? 'active' : status.camera === 'ready' ? 'ready' : 'muted';
   if (debugDot.dataset.tone !== tone) debugDot.dataset.tone = tone;
   const label = qrRecent
     ? `QR · ${lastQrDebug.slice(0, 18)}`
     : waveActive
       ? lastWaveFlash
       : status.camera === 'ready'
-        ? (motion?.state === 'recovering'
-          ? 'RETURN IGNORED…'
-          : motion?.active
-            ? `FG BLOB · ${Math.round(motion.mass * 100)}%`
-            : 'READY · WAVE / QR')
+        ? (status.hands === 'error'
+          ? 'POSE ERR'
+          : status.hands !== 'ready'
+            ? 'POSE LOADING…'
+            : pose?.state === 'recovering'
+              ? 'RETURN IGNORED…'
+              : person
+                ? 'POSE LOCKED · WAVE'
+                : 'POSE READY · STEP IN')
         : `CAM · ${status.camera.toUpperCase()}`;
   if (debugMode.textContent !== label) debugMode.textContent = label;
 }

@@ -1,332 +1,214 @@
 const RETRY_MS = 1500;
 const WORKER_TIMEOUT_MS = 5000;
-const MOTION_W = 64;
-const MOTION_H = 48;
 const OPPOSITE = { left: 'right', right: 'left', up: 'down', down: 'up' };
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 
-// Exhibition-grade (<0.35ms) foreground-blob optical-flow wave detector.
-// - Tracks ONLY the single largest cohesive foreground motion blob, ignoring smaller background walkers/crowds.
-// - Uses a dedicated RECOVERING state so pulling your hand back after a wave NEVER triggers a reverse wave.
-// - Detects both horizontal (left/right) and vertical (up/down) waves and reports normalized wave speed (0..1).
-class MotionWaveDetector {
-  #canvas = document.createElement('canvas');
-  #ctx;
-  #prevLuma = null;
-  #history = [];
-  #cooldownUntil = -Infinity;
-
-  // Stroke-segmentation & return-swing recovery FSM (zero artificial pause between rapid waves!)
-  #inStrokeDir = null;     // prevents a single continuous wave from double-firing until hand decelerates/reverses
-  #recoverDir = null;      // swallows opposite-direction return swing until hand settles
+// Exhibition-grade torso-relative wrist wave tracker powered by MediaPipe PoseLandmarker Lite.
+// - Selects ONLY the closest foreground person (widest shoulder span), ignoring background crowds.
+// - Tracks wrist/hand displacement RELATIVE to shoulder center -> head turns & body sway are 100% ignored!
+// - Works even when waving fast or edge-on (ребром), because PoseLandmarker tracks shoulder -> elbow -> wrist.
+// - Stroke-segmentation + return-swing recovery FSM: instant rapid consecutive waves, zero return false-triggers.
+class PoseWaveTracker {
+  #hands = {
+    left: { history: [], lastX: 0, lastY: 0, lastAt: -Infinity },
+    right: { history: [], lastX: 0, lastY: 0, lastAt: -Infinity },
+  };
+  #inStrokeDir = null;
+  #inStrokeHand = null;
+  #recoverDir = null;
   #recoverSince = -Infinity;
   #quietSince = null;
-  #lastBlobCx = 0.5;
-  #lastBlobCy = 0.5;
-  #lastFrameAt = -Infinity;
-
-  // Reusable typed buffers (zero GC per frame)
-  #mask = new Uint8Array(MOTION_W * MOTION_H);
-  #visited = new Uint8Array(MOTION_W * MOTION_H);
-  #blobMask = new Uint8Array(MOTION_W * MOTION_H);
-  #queue = new Int32Array(MOTION_W * MOTION_H);
-
-  constructor() {
-    this.#canvas.width = MOTION_W;
-    this.#canvas.height = MOTION_H;
-    this.#ctx = this.#canvas.getContext('2d', { willReadFrequently: true });
-  }
+  #cooldownUntil = -Infinity;
 
   reset() {
-    this.#prevLuma = null;
-    this.#history = [];
+    for (const h of Object.values(this.#hands)) {
+      h.history = [];
+      h.lastAt = -Infinity;
+    }
     this.#inStrokeDir = null;
+    this.#inStrokeHand = null;
     this.#recoverDir = null;
     this.#recoverSince = -Infinity;
     this.#quietSince = null;
-    this.#lastFrameAt = -Infinity;
-    this.#mask.fill(0);
-    this.#blobMask.fill(0);
   }
 
-  update(video, now) {
-    const ctx = this.#ctx;
-    ctx.save();
-    ctx.translate(MOTION_W, 0);
-    ctx.scale(-1, 1);
-    ctx.drawImage(video, 0, 0, MOTION_W, MOTION_H);
-    ctx.restore();
-
-    const data = ctx.getImageData(0, 0, MOTION_W, MOTION_H).data;
-    const total = MOTION_W * MOTION_H;
-    const luma = new Uint8Array(total);
-    for (let i = 0, p = 0; i < total; i++, p += 4) {
-      luma[i] = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
+  #handPoint(wrist, index) {
+    if (!wrist || wrist.v < 0.35) return null;
+    if (index && index.v >= 0.35) {
+      return { x: wrist.x * 0.6 + index.x * 0.4, y: wrist.y * 0.6 + index.y * 0.4, v: wrist.v };
     }
+    return wrist;
+  }
 
-    if (!this.#prevLuma) {
-      this.#prevLuma = luma;
-      return {
-        active: false,
-        state: 'ready',
-        mass: 0,
-        cx: 0.5,
-        cy: 0.5,
-        bbox: null,
-        command: null,
-        speed: 0,
-        mask: this.#mask,
-        blobMask: this.#blobMask,
-        w: MOTION_W,
-        h: MOTION_H,
-      };
-    }
+  update(poses, now) {
+    // 1. Pick the closest foreground person (largest shoulder span >= 0.13)
+    const foreground = (poses || [])
+      .filter(p => p.shoulderSpan >= 0.13 && p.leftShoulder && p.rightShoulder)
+      .sort((a, b) => b.shoulderSpan - a.shoulderSpan);
 
-    const prev = this.#prevLuma;
-    const mask = this.#mask;
-    const visited = this.#visited;
-    const blobMask = this.#blobMask;
-    mask.fill(0);
-    visited.fill(0);
-    blobMask.fill(0);
-
-    // 1. Threshold pixel motion inside the foreground ROI (ignore extreme frame edges)
-    for (let y = 2; y < MOTION_H - 2; y++) {
-      const row = y * MOTION_W;
-      for (let x = 2; x < MOTION_W - 2; x++) {
-        const idx = row + x;
-        if (Math.abs(luma[idx] - prev[idx]) > 28) {
-          mask[idx] = 1;
-        }
-      }
-    }
-    this.#prevLuma = luma;
-
-    // 2. Find the SINGLE largest 4-connected foreground blob (rejects scattered background walkers!)
-    let bestCount = 0;
-    let bestSumX = 0;
-    let bestSumY = 0;
-    let bestMinX = MOTION_W;
-    let bestMaxX = 0;
-    let bestMinY = MOTION_H;
-    let bestMaxY = 0;
-    let bestSeed = -1;
-    const queue = this.#queue;
-
-    for (let y = 2; y < MOTION_H - 2; y++) {
-      const row = y * MOTION_W;
-      for (let x = 2; x < MOTION_W - 2; x++) {
-        const start = row + x;
-        if (!mask[start] || visited[start]) continue;
-
-        let head = 0;
-        let tail = 0;
-        queue[tail++] = start;
-        visited[start] = 1;
-
-        let count = 0;
-        let sumX = 0;
-        let sumY = 0;
-        let minX = x, maxX = x, minY = y, maxY = y;
-
-        while (head < tail) {
-          const cur = queue[head++];
-          const cy = (cur / MOTION_W) | 0;
-          const cx = cur - cy * MOTION_W;
-          count++;
-          sumX += cx;
-          sumY += cy;
-          if (cx < minX) minX = cx;
-          if (cx > maxX) maxX = cx;
-          if (cy < minY) minY = cy;
-          if (cy > maxY) maxY = cy;
-
-          const n1 = cur - 1;
-          if (cx > 2 && mask[n1] && !visited[n1]) { visited[n1] = 1; queue[tail++] = n1; }
-          const n2 = cur + 1;
-          if (cx < MOTION_W - 3 && mask[n2] && !visited[n2]) { visited[n2] = 1; queue[tail++] = n2; }
-          const n3 = cur - MOTION_W;
-          if (cy > 2 && mask[n3] && !visited[n3]) { visited[n3] = 1; queue[tail++] = n3; }
-          const n4 = cur + MOTION_W;
-          if (cy < MOTION_H - 3 && mask[n4] && !visited[n4]) { visited[n4] = 1; queue[tail++] = n4; }
-        }
-
-        if (count > bestCount) {
-          bestCount = count;
-          bestSumX = sumX;
-          bestSumY = sumY;
-          bestMinX = minX;
-          bestMaxX = maxX;
-          bestMinY = minY;
-          bestMaxY = maxY;
-          bestSeed = start;
-        }
-      }
-    }
-
-    const mass = bestCount / total;
-    const blobSpanW = (bestMaxX - bestMinX + 1) / MOTION_W;
-    const blobSpanH = (bestMaxY - bestMinY + 1) / MOTION_H;
-    // Foreground hand/arm wave must be a substantial cohesive blob (>= 2.8% of frame, >= 11% width or height)
-    const active = bestCount > 0 && mass >= 0.028 && mass <= 0.58 && (blobSpanW >= 0.11 || blobSpanH >= 0.11);
-
-    let cx = 0.5;
-    let cy = 0.5;
-    let bbox = null;
-
-    if (active && bestSeed >= 0) {
-      cx = (bestSumX / bestCount) / MOTION_W;
-      cy = (bestSumY / bestCount) / MOTION_H;
-      bbox = {
-        x: bestMinX / MOTION_W,
-        y: bestMinY / MOTION_H,
-        w: (bestMaxX - bestMinX + 1) / MOTION_W,
-        h: (bestMaxY - bestMinY + 1) / MOTION_H,
-      };
-
-      // Mark winning foreground blob for debug visualization
-      let head = 0;
-      let tail = 0;
-      queue[tail++] = bestSeed;
-      blobMask[bestSeed] = 1;
-      while (head < tail) {
-        const cur = queue[head++];
-        const py = (cur / MOTION_W) | 0;
-        const px = cur - py * MOTION_W;
-        const n1 = cur - 1;
-        if (px > 2 && mask[n1] && !blobMask[n1]) { blobMask[n1] = 1; queue[tail++] = n1; }
-        const n2 = cur + 1;
-        if (px < MOTION_W - 3 && mask[n2] && !blobMask[n2]) { blobMask[n2] = 1; queue[tail++] = n2; }
-        const n3 = cur - MOTION_W;
-        if (py > 2 && mask[n3] && !blobMask[n3]) { blobMask[n3] = 1; queue[tail++] = n3; }
-        const n4 = cur + MOTION_W;
-        if (py < MOTION_H - 3 && mask[n4] && !blobMask[n4]) { blobMask[n4] = 1; queue[tail++] = n4; }
-      }
-    }
-
-    // 3. Stroke-segmentation + return-swing recovery FSM (instant rapid flicks, zero return false-triggers)
-    const frameDt = Math.max(0.016, (now - this.#lastFrameAt) / 1000);
-    this.#lastFrameAt = now;
-    const stepDx = active ? (cx - this.#lastBlobCx) : 0;
-    const stepDy = active ? (cy - this.#lastBlobCy) : 0;
-    const stepDist = Math.hypot(stepDx, stepDy);
-    const instVx = stepDx / frameDt;
-    const instVy = stepDy / frameDt;
-
-    if (active) {
-      this.#lastBlobCx = cx;
-      this.#lastBlobCy = cy;
-    }
-
-    // Release active stroke lock as soon as the hand slows down, stops, or begins returning!
-    if (this.#inStrokeDir) {
-      const stopped = !active || stepDist < 0.012;
-      const reversed =
-        (this.#inStrokeDir === 'left' && instVx > 0.15) ||
-        (this.#inStrokeDir === 'right' && instVx < -0.15) ||
-        (this.#inStrokeDir === 'up' && instVy > 0.15) ||
-        (this.#inStrokeDir === 'down' && instVy < -0.15);
-      if (stopped || reversed) {
-        this.#inStrokeDir = null;
-        this.#history = [];
-      }
-    }
-
-    if (this.#recoverDir) {
-      const still = !active || stepDist < 0.014;
-      if (still) {
-        this.#quietSince ??= now;
-        if (now - this.#quietSince >= 200) {
-          this.#recoverDir = null;
-          this.#quietSince = null;
-          this.#history = [];
-        }
-      } else {
-        this.#quietSince = null;
-      }
-      if (this.#recoverDir && now - this.#recoverSince >= 1150) {
+    const person = foreground[0] || null;
+    if (!person) {
+      if (this.#recoverDir && now - this.#recoverSince >= 600) {
         this.#recoverDir = null;
         this.#quietSince = null;
-        this.#history = [];
       }
+      this.#inStrokeDir = null;
+      this.#inStrokeHand = null;
+      return { person: null, activeHand: null, state: 'idle', command: null, speed: 0 };
     }
 
-    if (active) {
-      this.#history.push({ x: cx, y: cy, t: now });
-    } else if (this.#history.length > 0 && now - this.#history[this.#history.length - 1].t > 100) {
-      this.#history = [];
-    }
-    while (this.#history.length > 0 && now - this.#history[0].t > 210) {
-      this.#history.shift();
-    }
+    const span = Math.max(0.14, person.shoulderSpan);
+    const shCx = (person.leftShoulder.x + person.rightShoulder.x) * 0.5;
+    const shCy = (person.leftShoulder.y + person.rightShoulder.y) * 0.5;
 
-    // 4. Detect crisp horizontal & vertical waves from the foreground blob trajectory
-    let command = null;
-    let speed = 0;
+    const currentHands = {
+      left: this.#handPoint(person.leftWrist, person.leftIndex),
+      right: this.#handPoint(person.rightWrist, person.rightIndex),
+    };
 
-    if (active && now >= this.#cooldownUntil && this.#history.length >= 2) {
-      const oldest = this.#history[0];
-      const dt = (now - oldest.t) / 1000;
-      if (dt >= 0.038) {
-        const dx = cx - oldest.x;
-        const dy = cy - oldest.y;
-        const absX = Math.abs(dx);
-        const absY = Math.abs(dy);
-        const speedX = absX / dt;
-        const speedY = absY / dt;
+    let anyMoving = false;
+    let bestCandidate = null;
+    let bestRawSpeed = 0;
+    let bestSide = null;
 
-        let candidate = null;
-        let rawSpeed = 0;
+    for (const side of ['left', 'right']) {
+      const pt = currentHands[side];
+      const track = this.#hands[side];
 
-        if (absX >= 0.13 && speedX >= 0.65 && absX >= absY * 1.4) {
-          candidate = dx < 0 ? 'left' : 'right';
-          rawSpeed = speedX;
-        } else if (absY >= 0.145 && speedY >= 0.70 && absY >= absX * 1.45) {
-          candidate = dy < 0 ? 'up' : 'down';
-          rawSpeed = speedY;
+      if (!pt) {
+        if (now - track.lastAt > 140) track.history = [];
+        if (this.#inStrokeHand === side) {
+          this.#inStrokeDir = null;
+          this.#inStrokeHand = null;
         }
+        continue;
+      }
 
-        if (candidate) {
-          const isOppositeReturn = this.#recoverDir && OPPOSITE[this.#recoverDir] === candidate;
-          if (isOppositeReturn) {
-            // Swallow return swing completely & unlock #inStrokeDir so the very next flick fires with zero lag!
-            this.#inStrokeDir = null;
-            this.#quietSince = null;
-            this.#history = [];
-          } else if (this.#inStrokeDir !== candidate) {
-            command = candidate;
-            speed = clamp((rawSpeed - 0.65) / 2.2, 0.15, 1.0);
-            this.#inStrokeDir = candidate;
-            this.#recoverDir = candidate;
-            this.#recoverSince = now;
-            this.#quietSince = null;
-            this.#cooldownUntil = now + 95; // minimal 3-frame debounce only — no artificial pause!
-            this.#history = [];
+      // Coordinates relative to torso center, normalized by shoulder width -> 100% immune to head turns & body sway!
+      const relX = (pt.x - shCx) / span;
+      const relY = (pt.y - shCy) / span;
+      const dtFrame = Math.max(0.02, (now - track.lastAt) / 1000);
+      const stepDx = track.lastAt > 0 ? relX - track.lastX : 0;
+      const stepDy = track.lastAt > 0 ? relY - track.lastY : 0;
+      const stepDist = Math.hypot(stepDx, stepDy);
+      const instVx = stepDx / dtFrame;
+      const instVy = stepDy / dtFrame;
+
+      track.lastX = relX;
+      track.lastY = relY;
+      track.lastAt = now;
+
+      if (stepDist > 0.045) anyMoving = true;
+
+      // Release stroke lock as soon as this wrist slows down or reverses into its return swing
+      if (this.#inStrokeDir && this.#inStrokeHand === side) {
+        const stopped = stepDist < 0.04;
+        const reversed =
+          (this.#inStrokeDir === 'left' && instVx > 0.45) ||
+          (this.#inStrokeDir === 'right' && instVx < -0.45) ||
+          (this.#inStrokeDir === 'up' && instVy > 0.45) ||
+          (this.#inStrokeDir === 'down' && instVy < -0.45);
+        if (stopped || reversed) {
+          this.#inStrokeDir = null;
+          this.#inStrokeHand = null;
+          track.history = [];
+        }
+      }
+
+      track.history.push({ x: relX, y: relY, t: now });
+      while (track.history.length > 0 && now - track.history[0].t > 240) {
+        track.history.shift();
+      }
+
+      if (track.history.length >= 2) {
+        const oldest = track.history[0];
+        const dt = (now - oldest.t) / 1000;
+        if (dt >= 0.045) {
+          const dx = relX - oldest.x;
+          const dy = relY - oldest.y;
+          const absX = Math.abs(dx);
+          const absY = Math.abs(dy);
+          const speedX = absX / dt;
+          const speedY = absY / dt;
+
+          // Wave requires moving wrist >= 0.48 shoulder-widths at >= 2.1 shoulder-widths/sec
+          let cand = null;
+          let rawSpd = 0;
+          if (absX >= 0.48 && speedX >= 2.1 && absX >= absY * 1.35) {
+            cand = dx < 0 ? 'left' : 'right';
+            rawSpd = speedX;
+          } else if (absY >= 0.52 && speedY >= 2.2 && absY >= absX * 1.4) {
+            cand = dy < 0 ? 'up' : 'down';
+            rawSpd = speedY;
+          }
+
+          if (cand && rawSpd > bestRawSpeed) {
+            bestCandidate = cand;
+            bestRawSpeed = rawSpd;
+            bestSide = side;
           }
         }
       }
     }
 
+    // Update return-swing recovery FSM:
+    // Keep opposite-direction suppression active for at least 900ms (even if user briefly pauses at end of wave
+    // before pulling their hand back!), while same-direction rapid waves remain instant!
+    if (this.#recoverDir) {
+      const elapsed = now - this.#recoverSince;
+      if (!anyMoving) {
+        this.#quietSince ??= now;
+        if (elapsed >= 900 && now - this.#quietSince >= 350) {
+          this.#recoverDir = null;
+          this.#quietSince = null;
+        }
+      } else {
+        this.#quietSince = null;
+      }
+      if (this.#recoverDir && elapsed >= 1500) {
+        this.#recoverDir = null;
+        this.#quietSince = null;
+      }
+    }
+
+    let command = null;
+    let speed = 0;
+
+    if (bestCandidate && now >= this.#cooldownUntil) {
+      const isOppositeReturn = this.#recoverDir && OPPOSITE[this.#recoverDir] === bestCandidate;
+      if (isOppositeReturn) {
+        // Swallow return swing completely & unlock stroke so next same-direction wave is instant
+        this.#inStrokeDir = null;
+        this.#inStrokeHand = null;
+        this.#quietSince = null;
+        this.#hands[bestSide].history = [];
+      } else if (this.#inStrokeDir !== bestCandidate) {
+        command = bestCandidate;
+        speed = clamp((bestRawSpeed - 2.1) / 5.5, 0.15, 1.0);
+        this.#inStrokeDir = bestCandidate;
+        this.#inStrokeHand = bestSide;
+        this.#recoverDir = bestCandidate;
+        this.#recoverSince = now;
+        this.#quietSince = null;
+        this.#cooldownUntil = now + 95;
+        this.#hands[bestSide].history = [];
+      }
+    }
+
     return {
-      active,
+      person,
+      activeHand: bestSide || this.#inStrokeHand,
       state: this.#recoverDir ? 'recovering' : 'ready',
-      mass,
-      cx,
-      cy,
-      bbox,
       command,
       speed,
-      mask,
-      blobMask,
-      w: MOTION_W,
-      h: MOTION_H,
     };
   }
 }
 
 export class Camera {
   #video = document.createElement('video');
-  #worker = null;
+  #qrWorker = null;
+  #poseWorker = null;
   #stream = null;
   #connection = null;
   #timer = null;
@@ -334,13 +216,15 @@ export class Camera {
   #closed = false;
   #mode = 'off';
   #generation = 0;
-  #job = null;
+  #qrJob = null;
+  #poseJob = null;
+  #poseReady = false;
   #id = 0;
   #lastQr = -Infinity;
-  #lastMotion = -Infinity;
+  #lastPose = -Infinity;
   #blockedUntil = -Infinity;
   #cardTracking = false;
-  #motion = new MotionWaveDetector();
+  #poseTracker = new PoseWaveTracker();
 
   constructor({ onSample, onStatus }) {
     this.onSample = onSample;
@@ -391,8 +275,8 @@ export class Camera {
       const [track] = stream.getVideoTracks();
       track.addEventListener('ended', () => this.#lostStream(stream), { once: true });
       this.onStatus('camera', 'ready');
-      this.onStatus('hands', 'ready');
-      this.#getWorker();
+      this.#getQrWorker();
+      this.#getPoseWorker();
       this.#timer ??= setInterval(() => this.#sample(), 30);
     } catch (error) {
       stream?.getTracks().forEach(track => track.stop());
@@ -410,7 +294,7 @@ export class Camera {
     this.#video.srcObject = null;
     stream.getTracks().forEach(track => track.stop());
     this.#generation++;
-    this.#motion.reset();
+    this.#poseTracker.reset();
     this.onStatus('camera', 'unavailable');
     this.#retryStream();
   }
@@ -428,13 +312,13 @@ export class Camera {
     this.#mode = mode;
     this.#generation++;
     this.#lastQr = -Infinity;
-    this.#lastMotion = -Infinity;
+    this.#lastPose = -Infinity;
     this.#cardTracking = false;
-    this.#motion.reset();
+    this.#poseTracker.reset();
   }
 
   prepareHands() {
-    this.onStatus('hands', 'ready');
+    this.#getPoseWorker();
   }
 
   deferHands(until) {
@@ -445,29 +329,49 @@ export class Camera {
     this.#cardTracking = tracking;
   }
 
-  #getWorker() {
-    if (this.#worker || this.#closed) return;
+  #getQrWorker() {
+    if (this.#qrWorker || this.#closed) return;
     try {
-      this.#worker = new Worker(new URL('./vision-worker.js', import.meta.url), { name: 'MF QR' });
-      this.#worker.addEventListener('message', event => this.#receive(event.data));
-      this.#worker.addEventListener('error', event => this.#workerFailed(event.message));
+      this.#qrWorker = new Worker(new URL('./vision-worker.js', import.meta.url), { name: 'MF QR' });
+      this.#qrWorker.addEventListener('message', event => this.#receiveQr(event.data));
+      this.#qrWorker.addEventListener('error', event => this.#qrFailed(event.message));
     } catch (error) {
       this.onStatus('vision', 'error', String(error));
     }
   }
 
-  #workerFailed(reason) {
-    this.#worker?.terminate();
-    this.#worker = null;
-    this.#job = null;
+  #getPoseWorker() {
+    if (this.#poseWorker || this.#closed) return;
+    try {
+      this.#poseWorker = new Worker(new URL('./pose-worker.js', import.meta.url), { name: 'MF Pose' });
+      this.#poseWorker.addEventListener('message', event => this.#receivePose(event.data));
+      this.#poseWorker.addEventListener('error', event => this.#poseFailed(event.message));
+      this.#poseWorker.postMessage({ signal: 'init' });
+    } catch (error) {
+      this.onStatus('hands', 'error', String(error));
+    }
+  }
+
+  #qrFailed(reason) {
+    this.#qrWorker?.terminate();
+    this.#qrWorker = null;
+    this.#qrJob = null;
     this.onStatus('vision', 'error', reason);
   }
 
-  #receive(message) {
-    if (message.signal === 'hands-ready') return;
-    const job = this.#job;
+  #poseFailed(reason) {
+    this.#poseWorker?.terminate();
+    this.#poseWorker = null;
+    this.#poseJob = null;
+    this.#poseReady = false;
+    this.onStatus('hands', 'error', reason);
+  }
+
+  #receiveQr(message) {
+    if (message.signal) return;
+    const job = this.#qrJob;
     if (!job || job.id !== message.id) return;
-    this.#job = null;
+    this.#qrJob = null;
     if (job.generation !== this.#generation) return;
     if (message.error) {
       this.onStatus('vision', 'error', message.error);
@@ -477,41 +381,77 @@ export class Camera {
     }
   }
 
+  #receivePose(message) {
+    if (message.signal === 'pose-ready') {
+      this.#poseReady = true;
+      this.onStatus('hands', 'ready');
+      return;
+    }
+    if (message.signal === 'pose-error') {
+      this.#poseReady = false;
+      this.onStatus('hands', 'error', message.error);
+      return;
+    }
+    const job = this.#poseJob;
+    if (!job || job.id !== message.id) return;
+    this.#poseJob = null;
+    if (job.generation !== this.#generation) return;
+    if (message.error) {
+      this.#poseFailed(message.error);
+      return;
+    }
+    const result = this.#poseTracker.update(message.poses, message.time);
+    this.onSample({ kind: 'pose', time: message.time, result });
+  }
+
   async #sample() {
     if (!this.#stream || this.#mode === 'off' || document.hidden) return;
     if (this.#video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
 
     const now = performance.now();
 
-    // 1. Fast non-blocking QR scan in dedicated worker (~8x/sec, highest priority)
-    if (this.#worker && !this.#job) {
-      const qrInterval = this.#cardTracking ? 90 : 125;
+    // 1. Dedicated QR worker (~7-8x/sec, completely independent from Pose worker)
+    if (this.#qrWorker && !this.#qrJob) {
+      const qrInterval = this.#cardTracking ? 90 : 135;
       if (now - this.#lastQr >= qrInterval) {
         const job = { id: ++this.#id, time: now, generation: this.#generation };
-        this.#job = job;
+        this.#qrJob = job;
         this.#lastQr = now;
         try {
           const bitmap = await createImageBitmap(this.#video);
-          if (this.#job !== job || job.generation !== this.#generation || !this.#worker) {
+          if (this.#qrJob !== job || job.generation !== this.#generation || !this.#qrWorker) {
             bitmap.close();
-            if (this.#job === job) this.#job = null;
+            if (this.#qrJob === job) this.#qrJob = null;
           } else {
-            this.#worker.postMessage({ ...job, kind: 'qr', frame: bitmap }, [bitmap]);
+            this.#qrWorker.postMessage({ ...job, kind: 'qr', frame: bitmap }, [bitmap]);
           }
         } catch (error) {
-          if (this.#job === job) this.#job = null;
+          if (this.#qrJob === job) this.#qrJob = null;
           this.onStatus('vision', 'error', String(error));
         }
       }
-    } else if (this.#job && now - this.#job.time > WORKER_TIMEOUT_MS) {
-      this.#workerFailed('The QR worker stopped responding.');
+    } else if (this.#qrJob && now - this.#qrJob.time > WORKER_TIMEOUT_MS) {
+      this.#qrFailed('The QR worker stopped responding.');
     }
 
-    // 2. Exhibition-grade foreground-blob wave detection (~28fps, <0.35ms)
-    if (!this.#cardTracking && now >= this.#blockedUntil && now - this.#lastMotion >= 35) {
-      this.#lastMotion = now;
-      const motion = this.#motion.update(this.#video, now);
-      this.onSample({ kind: 'motion', time: now, result: motion });
+    // 2. Dedicated PoseLandmarker Lite worker (~16fps on tiny 192x192 frame — ignores head turns & background crowds!)
+    if (this.#poseWorker && this.#poseReady && !this.#poseJob && !this.#cardTracking && now >= this.#blockedUntil) {
+      if (now - this.#lastPose >= 60) {
+        const job = { id: ++this.#id, time: now, generation: this.#generation };
+        this.#poseJob = job;
+        this.#lastPose = now;
+        try {
+          const bitmap = await createImageBitmap(this.#video, { resizeWidth: 192, resizeHeight: 192 });
+          if (this.#poseJob !== job || job.generation !== this.#generation || !this.#poseWorker) {
+            bitmap.close();
+            if (this.#poseJob === job) this.#poseJob = null;
+          } else {
+            this.#poseWorker.postMessage({ ...job, frame: bitmap }, [bitmap]);
+          }
+        } catch (error) {
+          if (this.#poseJob === job) this.#poseJob = null;
+        }
+      }
     }
   }
 
@@ -519,9 +459,12 @@ export class Camera {
     this.#closed = true;
     clearInterval(this.#timer);
     clearTimeout(this.#reconnect);
-    this.#worker?.terminate();
-    this.#worker = null;
-    this.#job = null;
+    this.#qrWorker?.terminate();
+    this.#poseWorker?.terminate();
+    this.#qrWorker = null;
+    this.#poseWorker = null;
+    this.#qrJob = null;
+    this.#poseJob = null;
     this.#stream?.getTracks().forEach(track => track.stop());
     this.#stream = null;
     this.#video.srcObject = null;

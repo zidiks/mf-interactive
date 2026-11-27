@@ -289,7 +289,6 @@ export class PharmacyMapView {
       const box = el('div', 'presence-kpi');
       box.append(
         el('strong', 'presence-kpi-val', item.value),
-        el('span', 'presence-kpi-dash'),
         el('span', 'presence-kpi-label', item.label)
       );
       kpiStrip.append(box);
