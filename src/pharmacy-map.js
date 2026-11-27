@@ -374,9 +374,8 @@ export class PharmacyMapView {
   }
 
   stepDistrict(delta) {
-    const nextIdx = wrapIndex(Math.round(this.#dialTarget) + delta);
-    const diff = shortestDelta(this.#dialPos, nextIdx);
-    this.#dialTarget = this.#dialPos + diff;
+    this.#dialTarget = Math.round(this.#dialTarget) + delta;
+    const nextIdx = wrapIndex(this.#dialTarget);
     this.#dialVel = 0;
     this.#selectedPharmacyId = null;
     this.#lastInteractionAt = performance.now();
@@ -1210,7 +1209,7 @@ export class PharmacyMapView {
 
       const labelText = district.shortName.toUpperCase();
       const fontSize = Math.round(11.5 + proximity * 3.5);
-      ctx.font = `${proximity > 0.45 ? 500 : 400} ${fontSize}px Montserrat, Arial, sans-serif`;
+      ctx.font = `${proximity > 0.45 ? 500 : 400} ${fontSize}px Inter, Arial, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = proximity > 0.45

@@ -26,6 +26,15 @@ const modules = {
     width: 571,
     interactive: 'info',
   },
+  fortune: {
+    id: 'fortune',
+    name: 'Колесо фортуны',
+    chip: 'Колесо фортуны',
+    title: ['КОЛЕСО', 'ФОРТУНЫ'],
+    caption: 'Махните рукой влево или вправо, чтобы раскрутить колесо и выиграть приз',
+    width: 600,
+    interactive: 'fortune',
+  },
 };
 
 export const HOME_MODULE = { id: 'home', name: 'Главный экран' };

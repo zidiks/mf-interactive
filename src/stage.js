@@ -1,4 +1,5 @@
 import { AsciiBackground, drawAsciiWave } from './ascii-bg.js';
+import { FortuneWheelView } from './fortune-wheel.js';
 import { MODULES } from './modules.js';
 import { PharmacyMapView } from './pharmacy-map.js';
 
@@ -85,6 +86,7 @@ export class Stage {
   #animation = null;
   #bg = null;
   #mapView = null;
+  #fortuneView = null;
   #toastTimer = null;
   #onOpenTopic;
   #onExitTopic;
@@ -141,6 +143,10 @@ export class Stage {
     return this.#mapView;
   }
 
+  get fortuneView() {
+    return this.#fortuneView;
+  }
+
   setPoint(point) {
     this.point = point;
     const { x, y } = viewportCameraOrigin(point, this.width, this.height);
@@ -188,6 +194,10 @@ export class Stage {
       this.#mapView.destroy();
       this.#mapView = null;
     }
+    if (this.#fortuneView) {
+      this.#fortuneView.destroy();
+      this.#fortuneView = null;
+    }
     if (!topic) {
       this.#bg?.setDimmed(false);
       this.#bg?.start();
@@ -203,6 +213,10 @@ export class Stage {
         onExit: () => this.#onExitTopic(),
       });
       return this.#mapView.element;
+    }
+    if (topic.interactive === 'fortune') {
+      this.#fortuneView = new FortuneWheelView();
+      return this.#fortuneView.element;
     }
     return this.#buildInfoModuleScene(topic, step);
   }

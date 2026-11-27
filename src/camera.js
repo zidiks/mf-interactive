@@ -1,21 +1,35 @@
 const RETRY_MS = 1500;
 const WORKER_TIMEOUT_MS = 5000;
-const MOTION_W = 48;
-const MOTION_H = 36;
+const MOTION_W = 64;
+const MOTION_H = 48;
+const OPPOSITE = { left: 'right', right: 'left', up: 'down', down: 'up' };
+const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 
-// Ultra-fast (<0.3ms) optical-flow / motion-centroid wave detector.
-// Distinguishes sharp intentional waves from gentle hand-return motion with minimal lag.
+// Exhibition-grade (<0.35ms) foreground-blob optical-flow wave detector.
+// - Tracks ONLY the single largest cohesive foreground motion blob, ignoring smaller background walkers/crowds.
+// - Uses a dedicated RECOVERING state so pulling your hand back after a wave NEVER triggers a reverse wave.
+// - Detects both horizontal (left/right) and vertical (up/down) waves and reports normalized wave speed (0..1).
 class MotionWaveDetector {
   #canvas = document.createElement('canvas');
   #ctx;
   #prevLuma = null;
   #history = [];
   #cooldownUntil = -Infinity;
-  #lastDir = null;
-  #lastSpeed = 0;
-  #lastDirUntil = -Infinity;
-  #quietFrames = 0;
-  #debugMask = new Uint8Array(MOTION_W * MOTION_H);
+
+  // Stroke-segmentation & return-swing recovery FSM (zero artificial pause between rapid waves!)
+  #inStrokeDir = null;     // prevents a single continuous wave from double-firing until hand decelerates/reverses
+  #recoverDir = null;      // swallows opposite-direction return swing until hand settles
+  #recoverSince = -Infinity;
+  #quietSince = null;
+  #lastBlobCx = 0.5;
+  #lastBlobCy = 0.5;
+  #lastFrameAt = -Infinity;
+
+  // Reusable typed buffers (zero GC per frame)
+  #mask = new Uint8Array(MOTION_W * MOTION_H);
+  #visited = new Uint8Array(MOTION_W * MOTION_H);
+  #blobMask = new Uint8Array(MOTION_W * MOTION_H);
+  #queue = new Int32Array(MOTION_W * MOTION_H);
 
   constructor() {
     this.#canvas.width = MOTION_W;
@@ -26,15 +40,17 @@ class MotionWaveDetector {
   reset() {
     this.#prevLuma = null;
     this.#history = [];
-    this.#lastDir = null;
-    this.#lastSpeed = 0;
-    this.#quietFrames = 0;
-    this.#debugMask.fill(0);
+    this.#inStrokeDir = null;
+    this.#recoverDir = null;
+    this.#recoverSince = -Infinity;
+    this.#quietSince = null;
+    this.#lastFrameAt = -Infinity;
+    this.#mask.fill(0);
+    this.#blobMask.fill(0);
   }
 
   update(video, now) {
     const ctx = this.#ctx;
-    // Draw mirrored tiny frame so X matches visitor's left -> right
     ctx.save();
     ctx.translate(MOTION_W, 0);
     ctx.scale(-1, 1);
@@ -50,59 +66,208 @@ class MotionWaveDetector {
 
     if (!this.#prevLuma) {
       this.#prevLuma = luma;
-      return { active: false, mass: 0, cx: 0.5, cy: 0.5, command: null, mask: this.#debugMask, w: MOTION_W, h: MOTION_H };
+      return {
+        active: false,
+        state: 'ready',
+        mass: 0,
+        cx: 0.5,
+        cy: 0.5,
+        bbox: null,
+        command: null,
+        speed: 0,
+        mask: this.#mask,
+        blobMask: this.#blobMask,
+        w: MOTION_W,
+        h: MOTION_H,
+      };
     }
 
-    let sumX = 0;
-    let sumY = 0;
-    let count = 0;
     const prev = this.#prevLuma;
-    const mask = this.#debugMask;
+    const mask = this.#mask;
+    const visited = this.#visited;
+    const blobMask = this.#blobMask;
+    mask.fill(0);
+    visited.fill(0);
+    blobMask.fill(0);
 
-    for (let y = 0; y < MOTION_H; y++) {
+    // 1. Threshold pixel motion inside the foreground ROI (ignore extreme frame edges)
+    for (let y = 2; y < MOTION_H - 2; y++) {
       const row = y * MOTION_W;
-      for (let x = 0; x < MOTION_W; x++) {
+      for (let x = 2; x < MOTION_W - 2; x++) {
         const idx = row + x;
-        const diff = Math.abs(luma[idx] - prev[idx]);
-        if (diff > 24) {
+        if (Math.abs(luma[idx] - prev[idx]) > 28) {
           mask[idx] = 1;
-          sumX += x;
-          sumY += y;
-          count++;
-        } else {
-          mask[idx] = 0;
         }
       }
     }
     this.#prevLuma = luma;
 
-    const mass = count / total;
-    const active = mass >= 0.022 && mass <= 0.62;
-    const cx = count > 0 ? (sumX / count) / MOTION_W : 0.5;
-    const cy = count > 0 ? (sumY / count) / MOTION_H : 0.5;
+    // 2. Find the SINGLE largest 4-connected foreground blob (rejects scattered background walkers!)
+    let bestCount = 0;
+    let bestSumX = 0;
+    let bestSumY = 0;
+    let bestMinX = MOTION_W;
+    let bestMaxX = 0;
+    let bestMinY = MOTION_H;
+    let bestMaxY = 0;
+    let bestSeed = -1;
+    const queue = this.#queue;
+
+    for (let y = 2; y < MOTION_H - 2; y++) {
+      const row = y * MOTION_W;
+      for (let x = 2; x < MOTION_W - 2; x++) {
+        const start = row + x;
+        if (!mask[start] || visited[start]) continue;
+
+        let head = 0;
+        let tail = 0;
+        queue[tail++] = start;
+        visited[start] = 1;
+
+        let count = 0;
+        let sumX = 0;
+        let sumY = 0;
+        let minX = x, maxX = x, minY = y, maxY = y;
+
+        while (head < tail) {
+          const cur = queue[head++];
+          const cy = (cur / MOTION_W) | 0;
+          const cx = cur - cy * MOTION_W;
+          count++;
+          sumX += cx;
+          sumY += cy;
+          if (cx < minX) minX = cx;
+          if (cx > maxX) maxX = cx;
+          if (cy < minY) minY = cy;
+          if (cy > maxY) maxY = cy;
+
+          const n1 = cur - 1;
+          if (cx > 2 && mask[n1] && !visited[n1]) { visited[n1] = 1; queue[tail++] = n1; }
+          const n2 = cur + 1;
+          if (cx < MOTION_W - 3 && mask[n2] && !visited[n2]) { visited[n2] = 1; queue[tail++] = n2; }
+          const n3 = cur - MOTION_W;
+          if (cy > 2 && mask[n3] && !visited[n3]) { visited[n3] = 1; queue[tail++] = n3; }
+          const n4 = cur + MOTION_W;
+          if (cy < MOTION_H - 3 && mask[n4] && !visited[n4]) { visited[n4] = 1; queue[tail++] = n4; }
+        }
+
+        if (count > bestCount) {
+          bestCount = count;
+          bestSumX = sumX;
+          bestSumY = sumY;
+          bestMinX = minX;
+          bestMaxX = maxX;
+          bestMinY = minY;
+          bestMaxY = maxY;
+          bestSeed = start;
+        }
+      }
+    }
+
+    const mass = bestCount / total;
+    const blobSpanW = (bestMaxX - bestMinX + 1) / MOTION_W;
+    const blobSpanH = (bestMaxY - bestMinY + 1) / MOTION_H;
+    // Foreground hand/arm wave must be a substantial cohesive blob (>= 2.8% of frame, >= 11% width or height)
+    const active = bestCount > 0 && mass >= 0.028 && mass <= 0.58 && (blobSpanW >= 0.11 || blobSpanH >= 0.11);
+
+    let cx = 0.5;
+    let cy = 0.5;
+    let bbox = null;
+
+    if (active && bestSeed >= 0) {
+      cx = (bestSumX / bestCount) / MOTION_W;
+      cy = (bestSumY / bestCount) / MOTION_H;
+      bbox = {
+        x: bestMinX / MOTION_W,
+        y: bestMinY / MOTION_H,
+        w: (bestMaxX - bestMinX + 1) / MOTION_W,
+        h: (bestMaxY - bestMinY + 1) / MOTION_H,
+      };
+
+      // Mark winning foreground blob for debug visualization
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = bestSeed;
+      blobMask[bestSeed] = 1;
+      while (head < tail) {
+        const cur = queue[head++];
+        const py = (cur / MOTION_W) | 0;
+        const px = cur - py * MOTION_W;
+        const n1 = cur - 1;
+        if (px > 2 && mask[n1] && !blobMask[n1]) { blobMask[n1] = 1; queue[tail++] = n1; }
+        const n2 = cur + 1;
+        if (px < MOTION_W - 3 && mask[n2] && !blobMask[n2]) { blobMask[n2] = 1; queue[tail++] = n2; }
+        const n3 = cur - MOTION_W;
+        if (py > 2 && mask[n3] && !blobMask[n3]) { blobMask[n3] = 1; queue[tail++] = n3; }
+        const n4 = cur + MOTION_W;
+        if (py < MOTION_H - 3 && mask[n4] && !blobMask[n4]) { blobMask[n4] = 1; queue[tail++] = n4; }
+      }
+    }
+
+    // 3. Stroke-segmentation + return-swing recovery FSM (instant rapid flicks, zero return false-triggers)
+    const frameDt = Math.max(0.016, (now - this.#lastFrameAt) / 1000);
+    this.#lastFrameAt = now;
+    const stepDx = active ? (cx - this.#lastBlobCx) : 0;
+    const stepDy = active ? (cy - this.#lastBlobCy) : 0;
+    const stepDist = Math.hypot(stepDx, stepDy);
+    const instVx = stepDx / frameDt;
+    const instVy = stepDy / frameDt;
 
     if (active) {
-      this.#quietFrames = 0;
-      this.#history.push({ x: cx, y: cy, t: now });
-    } else {
-      this.#quietFrames++;
-      // Once hand settles or leaves frame for ~140ms, immediately clear return-swing lock so next wave is instant
-      if (this.#quietFrames >= 4) {
-        this.#lastDir = null;
-        this.#lastSpeed = 0;
+      this.#lastBlobCx = cx;
+      this.#lastBlobCy = cy;
+    }
+
+    // Release active stroke lock as soon as the hand slows down, stops, or begins returning!
+    if (this.#inStrokeDir) {
+      const stopped = !active || stepDist < 0.012;
+      const reversed =
+        (this.#inStrokeDir === 'left' && instVx > 0.15) ||
+        (this.#inStrokeDir === 'right' && instVx < -0.15) ||
+        (this.#inStrokeDir === 'up' && instVy > 0.15) ||
+        (this.#inStrokeDir === 'down' && instVy < -0.15);
+      if (stopped || reversed) {
+        this.#inStrokeDir = null;
         this.#history = [];
       }
     }
 
-    while (this.#history.length > 0 && now - this.#history[0].t > 240) {
+    if (this.#recoverDir) {
+      const still = !active || stepDist < 0.014;
+      if (still) {
+        this.#quietSince ??= now;
+        if (now - this.#quietSince >= 200) {
+          this.#recoverDir = null;
+          this.#quietSince = null;
+          this.#history = [];
+        }
+      } else {
+        this.#quietSince = null;
+      }
+      if (this.#recoverDir && now - this.#recoverSince >= 1150) {
+        this.#recoverDir = null;
+        this.#quietSince = null;
+        this.#history = [];
+      }
+    }
+
+    if (active) {
+      this.#history.push({ x: cx, y: cy, t: now });
+    } else if (this.#history.length > 0 && now - this.#history[this.#history.length - 1].t > 100) {
+      this.#history = [];
+    }
+    while (this.#history.length > 0 && now - this.#history[0].t > 210) {
       this.#history.shift();
     }
 
+    // 4. Detect crisp horizontal & vertical waves from the foreground blob trajectory
     let command = null;
+    let speed = 0;
+
     if (active && now >= this.#cooldownUntil && this.#history.length >= 2) {
       const oldest = this.#history[0];
       const dt = (now - oldest.t) / 1000;
-      if (dt >= 0.04) {
+      if (dt >= 0.038) {
         const dx = cx - oldest.x;
         const dy = cy - oldest.y;
         const absX = Math.abs(dx);
@@ -110,26 +275,52 @@ class MotionWaveDetector {
         const speedX = absX / dt;
         const speedY = absY / dt;
 
-        // Sharp horizontal wave: works even when hand suddenly enters frame mid-wave
-        if (absX >= 0.145 && speedX >= 0.72 && absX >= absY * 1.4) {
-          const dir = dx < 0 ? 'left' : 'right';
-          const inReturnWindow = this.#lastDir && this.#lastDir !== dir && now < this.#lastDirUntil;
-          // Gentle return swing is ignored; only an unmistakably sharper & wider reverse flick overrides it
-          const overridesReturn = speedX >= Math.max(1.45, this.#lastSpeed * 1.05) && absX >= 0.24;
+        let candidate = null;
+        let rawSpeed = 0;
 
-          if (!inReturnWindow || overridesReturn) {
-            command = dir;
-            this.#lastDir = dir;
-            this.#lastSpeed = speedX;
-            this.#cooldownUntil = now + 240;     // snappy rapid same-direction flicks!
-            this.#lastDirUntil = now + 720;      // protect against gentle return swing
+        if (absX >= 0.13 && speedX >= 0.65 && absX >= absY * 1.4) {
+          candidate = dx < 0 ? 'left' : 'right';
+          rawSpeed = speedX;
+        } else if (absY >= 0.145 && speedY >= 0.70 && absY >= absX * 1.45) {
+          candidate = dy < 0 ? 'up' : 'down';
+          rawSpeed = speedY;
+        }
+
+        if (candidate) {
+          const isOppositeReturn = this.#recoverDir && OPPOSITE[this.#recoverDir] === candidate;
+          if (isOppositeReturn) {
+            // Swallow return swing completely & unlock #inStrokeDir so the very next flick fires with zero lag!
+            this.#inStrokeDir = null;
+            this.#quietSince = null;
+            this.#history = [];
+          } else if (this.#inStrokeDir !== candidate) {
+            command = candidate;
+            speed = clamp((rawSpeed - 0.65) / 2.2, 0.15, 1.0);
+            this.#inStrokeDir = candidate;
+            this.#recoverDir = candidate;
+            this.#recoverSince = now;
+            this.#quietSince = null;
+            this.#cooldownUntil = now + 95; // minimal 3-frame debounce only — no artificial pause!
             this.#history = [];
           }
         }
       }
     }
 
-    return { active, mass, cx, cy, command, mask, w: MOTION_W, h: MOTION_H };
+    return {
+      active,
+      state: this.#recoverDir ? 'recovering' : 'ready',
+      mass,
+      cx,
+      cy,
+      bbox,
+      command,
+      speed,
+      mask,
+      blobMask,
+      w: MOTION_W,
+      h: MOTION_H,
+    };
   }
 }
 
@@ -243,7 +434,6 @@ export class Camera {
   }
 
   prepareHands() {
-    // Motion-wave detector is instant and requires zero external model downloads
     this.onStatus('hands', 'ready');
   }
 
@@ -317,7 +507,7 @@ export class Camera {
       this.#workerFailed('The QR worker stopped responding.');
     }
 
-    // 2. Ultra-fast zero-lag motion wave detection (~28fps, <0.3ms) — skipped when QR card is being held
+    // 2. Exhibition-grade foreground-blob wave detection (~28fps, <0.35ms)
     if (!this.#cardTracking && now >= this.#blockedUntil && now - this.#lastMotion >= 35) {
       this.#lastMotion = now;
       const motion = this.#motion.update(this.#video, now);

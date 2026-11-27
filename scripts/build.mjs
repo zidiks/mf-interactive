@@ -62,7 +62,7 @@ const fontDestination = join(assets, 'fonts');
 await Promise.all([mkdir(wasmDestination, { recursive: true }), mkdir(fontDestination, { recursive: true })]);
 
 const fontsets = [
-  ['montserrat', ['latin', 'cyrillic'].flatMap(subset => [400, 500].map(weight => subset + '-' + weight))],
+  ['inter', ['latin', 'cyrillic'].flatMap(subset => [400, 500, 600, 700].map(weight => subset + '-' + weight))],
   ['ibm-plex-mono', ['latin', 'cyrillic'].flatMap(subset => [400, 500].map(weight => subset + '-' + weight))],
 ];
 const fontCopies = fontsets.flatMap(([family, styles]) => styles.map(style => {
@@ -108,7 +108,7 @@ if (!web) {
 
 const notices = join(output, 'licenses');
 await mkdir(notices, { recursive: true });
-const licensePackages = ['@fontsource/ibm-plex-mono', '@fontsource/montserrat', '@mediapipe/tasks-vision', 'jsqr'];
+const licensePackages = ['@fontsource/ibm-plex-mono', '@fontsource/inter', '@mediapipe/tasks-vision', 'jsqr'];
 for (const name of licensePackages) {
   const directory = join(packages, name);
   const license = (await readdir(directory)).find(file => /^license(?:[.]|$)/i.test(file));

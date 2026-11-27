@@ -259,19 +259,27 @@ function readSample({ kind, time, result }) {
   if (kind === 'motion') {
     lastMotionState = result;
     const cmd = result?.command;
+    const speed = result?.speed ?? 0.55;
     if (cmd === 'left' || cmd === 'right') {
-      lastWaveFlash = cmd === 'left' ? 'WAVE ←' : 'WAVE →';
+      const pct = Math.round(speed * 100);
+      lastWaveFlash = (cmd === 'left' ? 'WAVE ← ' : 'WAVE → ') + `${pct}%`;
       lastWaveFlashUntil = time + 900;
       if (currentMode === 'module' && stage.mapView) {
         stage.mapView.stepDistrict(cmd === 'left' ? 1 : -1);
+      } else if (currentMode === 'module' && stage.fortuneView) {
+        // Wave left spins counter-clockwise (-1), wave right spins clockwise (+1); ignored while already spinning
+        stage.fortuneView.spin(cmd === 'left' ? -1 : 1, speed);
       } else if (currentMode === 'module' && topic) {
         const nextStep = cmd === 'left' ? 1 : 0;
         if (nextStep !== step) {
           step = nextStep;
           stage.show(topic, step);
-          stage.flashGesture(cmd === 'left' ? '← Далее' : '→ Назад', 'blue');
         }
       }
+    } else if (cmd === 'up' || cmd === 'down') {
+      const pct = Math.round(speed * 100);
+      lastWaveFlash = (cmd === 'up' ? 'WAVE ↑ ' : 'WAVE ↓ ') + `${pct}%`;
+      lastWaveFlashUntil = time + 900;
     }
     return;
   }
@@ -333,32 +341,41 @@ function renderCameraDebug(now) {
   debugCtx.lineWidth = 1;
   debugCtx.strokeRect(w * 0.14, h * 0.14, w * 0.72, h * 0.72);
 
-  // Draw live optical-flow motion pixels & wave centroid in debug window
+  // Draw background motion (muted) vs tracked foreground blob (bright blue + bounding box)
   const motion = lastMotionState;
   if (motion?.mask && camera.ready) {
     const cellW = w / motion.w;
     const cellH = h / motion.h;
-    debugCtx.fillStyle = 'rgba(56, 163, 232, 0.48)';
+    const blob = motion.blobMask;
     for (let y = 0; y < motion.h; y++) {
       const row = y * motion.w;
       for (let x = 0; x < motion.w; x++) {
-        if (motion.mask[row + x]) {
+        const idx = row + x;
+        if (blob?.[idx]) {
+          debugCtx.fillStyle = 'rgba(56, 163, 232, 0.62)';
+          debugCtx.fillRect(x * cellW, y * cellH, cellW, cellH);
+        } else if (motion.mask[idx]) {
+          debugCtx.fillStyle = 'rgba(148, 163, 184, 0.22)';
           debugCtx.fillRect(x * cellW, y * cellH, cellW, cellH);
         }
       }
     }
-    if (motion.active) {
+    if (motion.active && motion.bbox) {
+      debugCtx.strokeStyle = 'rgba(56, 163, 232, 0.85)';
+      debugCtx.lineWidth = 1.2;
+      debugCtx.strokeRect(
+        motion.bbox.x * w,
+        motion.bbox.y * h,
+        motion.bbox.w * w,
+        motion.bbox.h * h
+      );
       const mx = motion.cx * w;
       const my = motion.cy * h;
       debugCtx.strokeStyle = '#ffffff';
-      debugCtx.lineWidth = 1.6;
+      debugCtx.lineWidth = 1.5;
       debugCtx.beginPath();
-      debugCtx.arc(mx, my, 7, 0, Math.PI * 2);
+      debugCtx.arc(mx, my, 5.5, 0, Math.PI * 2);
       debugCtx.stroke();
-      debugCtx.fillStyle = '#0b84c8';
-      debugCtx.beginPath();
-      debugCtx.arc(mx, my, 3.2, 0, Math.PI * 2);
-      debugCtx.fill();
     }
   }
 
@@ -372,7 +389,11 @@ function renderCameraDebug(now) {
     : waveActive
       ? lastWaveFlash
       : status.camera === 'ready'
-        ? (motion?.active ? `MOTION · ${Math.round(motion.mass * 100)}%` : 'READY · WAVE / QR')
+        ? (motion?.state === 'recovering'
+          ? 'RETURN IGNORED…'
+          : motion?.active
+            ? `FG BLOB · ${Math.round(motion.mass * 100)}%`
+            : 'READY · WAVE / QR')
         : `CAM · ${status.camera.toUpperCase()}`;
   if (debugMode.textContent !== label) debugMode.textContent = label;
 }
@@ -442,6 +463,7 @@ document.addEventListener('keydown', event => {
   if (event.key === '1') openTopic(MODULES[0]);
   else if (event.key === '2') openTopic(MODULES[1]);
   else if (event.key === '3') openTopic(MODULES[2]);
+  else if (event.key === '4') openTopic(MODULES[3]);
   else if (event.key === 'Escape' || event.key === 'Backspace') {
     if (stage.mapView?.zoomed) stage.mapView.zoomOut();
     else exitToIdle();
@@ -449,6 +471,13 @@ document.addEventListener('keydown', event => {
     stage.mapView.stepDistrict(1);
   } else if (event.key === 'ArrowLeft' && stage.mapView) {
     stage.mapView.stepDistrict(-1);
+  } else if (event.key === 'ArrowRight' && stage.fortuneView) {
+    stage.fortuneView.spin(1, 0.72);
+  } else if (event.key === 'ArrowLeft' && stage.fortuneView) {
+    stage.fortuneView.spin(-1, 0.72);
+  } else if (event.code === 'Space' && stage.fortuneView) {
+    event.preventDefault();
+    stage.fortuneView.spin(1, 0.85);
   } else if (event.code === 'KeyR' && status.camera !== 'ready') {
     camera.start();
   }
