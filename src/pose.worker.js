@@ -12,6 +12,8 @@ let handInitPromise = null;
 let filesetPromise = null;
 let lastPoseTime = -1;
 let lastHandTime = -1;
+let hybridFrameCount = 0;
+let lastHybridHands = [];
 
 async function getFileset() {
   filesetPromise ??= FilesetResolver.forVisionTasks(new URL('./wasm', self.location.href).href);
@@ -177,9 +179,14 @@ self.addEventListener('message', async ({ data }) => {
       return;
     }
     if (kind === 'hybrid') {
+      // Run PoseLandmarker EVERY frame (full ~16fps identical to interactive map!),
+      // and run GestureRecognizer every 2nd frame (~8fps — plenty for 0.65s static 👍/✊ holds, halves GPU load!)
       const poses = await runPose(frame, time);
-      const hands = await runHand(frame, time);
-      self.postMessage({ id, kind, time, poses, hands });
+      hybridFrameCount++;
+      if (hybridFrameCount % 2 === 1) {
+        lastHybridHands = await runHand(frame, time);
+      }
+      self.postMessage({ id, kind, time, poses, hands: lastHybridHands });
       return;
     }
     const poses = await runPose(frame, time);

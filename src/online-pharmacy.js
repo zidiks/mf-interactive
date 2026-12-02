@@ -256,6 +256,9 @@ export class OnlinePharmacyView {
   #holdLockedUntilRelease = false;
   #holdCooldownUntil = -Infinity;
   #waveSuppressUntil = -Infinity;
+  #prevHandX = null;
+  #prevHandY = null;
+  #prevHandAt = -Infinity;
 
   // Step 2 dynamic refs
   #orderCodeEl;
@@ -315,14 +318,17 @@ export class OnlinePharmacyView {
     return this.#step;
   }
 
-  // Called by main.js on every MediaPipe GestureRecognizer hand frame (~16fps) — handles 👍 (Next) and ✊ (Back)
+  // Called by main.js on every MediaPipe GestureRecognizer hand frame — handles stationary 👍 (Next) and ✊ (Back)
   handleHandSample(hands, now) {
-    const visible = (hands || []).filter(h => h.size >= 0.045);
+    const visible = (hands || []).filter(h => h.size >= 0.04);
     const hand = visible.length > 0
       ? visible.reduce((best, h) => (h.size > best.size ? h : best), visible[0])
       : null;
 
     if (!hand) {
+      this.#prevHandX = null;
+      this.#prevHandY = null;
+      this.#prevHandAt = -Infinity;
       this.#holdLockedUntilRelease = false;
       if (now - this.#holdLastSeenAt > HOLD_GRACE_MS) {
         this.#holdType = null;
@@ -333,12 +339,31 @@ export class OnlinePharmacyView {
       return this.#gestureState(null, null);
     }
 
-    const isThumbUp = (hand.thumbUp ?? 0) >= 0.45;
-    const isFist = !isThumbUp && (hand.fist ?? 0) >= 0.50 && (hand.open ?? 0) < 0.35;
+    // Measure hand motion speed: a moving waving hand must NEVER trigger a stationary 👍/✊ hold or swallow a wave!
+    let movingFast = false;
+    if (this.#prevHandX !== null && now - this.#prevHandAt > 15 && now - this.#prevHandAt < 320) {
+      const dt = (now - this.#prevHandAt) / 1000;
+      const dist = Math.hypot(hand.x - this.#prevHandX, hand.y - this.#prevHandY);
+      if (dist / dt > 0.65) movingFast = true;
+    }
+    this.#prevHandX = hand.x;
+    this.#prevHandY = hand.y;
+    this.#prevHandAt = now;
+
+    if (movingFast) {
+      // Clear any accidental 1-frame hold during a horizontal wave!
+      this.#holdType = null;
+      this.#holdStartAt = null;
+      this.#holdProgress = 0;
+      this.#syncHoldHud();
+      return this.#gestureState(hand, null);
+    }
+
+    const isThumbUp = (hand.thumbUp ?? 0) >= 0.48;
+    const isFist = !isThumbUp && (hand.fist ?? 0) >= 0.52 && (hand.open ?? 0) < 0.35;
     const activeHold = isThumbUp ? 'next' : (isFist && this.#step > 0 ? 'back' : null);
 
     if (activeHold) {
-      this.#waveSuppressUntil = Math.max(this.#waveSuppressUntil, now + 350);
       if (!this.#holdLockedUntilRelease && now >= this.#holdCooldownUntil) {
         if (this.#holdType !== activeHold) {
           this.#holdType = activeHold;
@@ -348,6 +373,11 @@ export class OnlinePharmacyView {
         this.#holdLastSeenAt = now;
         const duration = activeHold === 'next' ? NEXT_HOLD_MS : BACK_HOLD_MS;
         this.#holdProgress = Math.max(0, Math.min(1, (now - this.#holdStartAt) / duration));
+
+        // Only suppress horizontal waves once 👍/✊ has been genuinely held stationary for >= 240ms!
+        if (this.#holdProgress >= 0.36) {
+          this.#waveSuppressUntil = Math.max(this.#waveSuppressUntil, now + 260);
+        }
 
         if (this.#holdProgress >= 1) {
           const fired = activeHold;
@@ -378,7 +408,7 @@ export class OnlinePharmacyView {
   }
 
   canAcceptWave(now) {
-    return !this.#holdType && now >= this.#waveSuppressUntil;
+    return this.#holdProgress < 0.36 && now >= this.#waveSuppressUntil;
   }
 
   #gestureState(hand, fired) {

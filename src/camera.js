@@ -494,10 +494,10 @@ export class Camera {
     }
     if (message.kind === 'hybrid') {
       const hands = message.hands || [];
-      this.onSample({ kind: 'hand-grab', time: message.time, result: hands });
-      // Same proven horizontal wave tracker as the interactive pharmacy map!
+      // Run PoseWaveTracker FIRST so fast waves are never eaten by a 1-frame motion-blur fist/thumb!
       const result = this.#poseTracker.update(message.poses, message.time, { verticalOnly: false });
       this.onSample({ kind: 'pose', time: message.time, result });
+      this.onSample({ kind: 'hand-grab', time: message.time, result: hands });
       return;
     }
     const result = this.#poseTracker.update(message.poses, message.time, { verticalOnly: false });
@@ -544,7 +544,7 @@ export class Camera {
         this.#poseJob = job;
         this.#lastPose = now;
         try {
-          const size = (isHandOnly || isHybrid) ? 256 : 192;
+          const size = isHandOnly ? 256 : 192;
           const bitmap = await createImageBitmap(this.#video, { resizeWidth: size, resizeHeight: size });
           if (this.#poseJob !== job || job.generation !== this.#generation || !this.#poseWorker) {
             bitmap.close();
