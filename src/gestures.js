@@ -45,9 +45,33 @@ function palmScore(landmarks, score) {
 function isFistGeometry(landmarks) {
   const fingers = [[5, 6, 8], [9, 10, 12], [13, 14, 16], [17, 18, 20]];
   const curled = fingers.filter(([base, joint, end]) =>
-    distance(landmarks[0], landmarks[end]) < distance(landmarks[0], landmarks[joint]) * 1.04
+    distance(landmarks[0], landmarks[end]) < distance(landmarks[0], landmarks[joint]) * 1.16 ||
+    distance(landmarks[base], landmarks[end]) < distance(landmarks[base], landmarks[joint]) * 1.32
   );
   return curled.length >= 3;
+}
+
+function countExtendedFingers(landmarks) {
+  const fingers = [[5, 6, 8], [9, 10, 12], [13, 14, 16], [17, 18, 20]];
+  return fingers.filter(([base, joint, end]) =>
+    distance(landmarks[0], landmarks[end]) > distance(landmarks[0], landmarks[joint]) * 1.22 &&
+    distance(landmarks[base], landmarks[end]) > distance(landmarks[base], landmarks[joint]) * 1.52
+  ).length;
+}
+
+function isThumbUpGeometry(landmarks, size) {
+  if (!isFistGeometry(landmarks)) return false;
+  const thumbTip = landmarks[4];
+  const thumbIp = landmarks[3];
+  const thumbMcp = landmarks[2];
+  const indexBase = landmarks[5];
+  const littleBase = landmarks[17];
+  // Thumb points clearly upward above its own joints and above the curled fingers
+  const thumbPointingUp =
+    thumbTip.y < thumbIp.y - size * 0.14 &&
+    thumbIp.y < thumbMcp.y &&
+    thumbTip.y < Math.min(indexBase.y, littleBase.y) - size * 0.22;
+  return thumbPointingUp;
 }
 
 export function summarizeHands(result) {
@@ -66,9 +90,14 @@ export function summarizeHands(result) {
     const list = result.gestures[index] || [];
     const openRaw = list.find(item => item.categoryName === 'Open_Palm')?.score ?? 0;
     const fistRaw = list.find(item => item.categoryName === 'Closed_Fist')?.score ?? 0;
+    const thumbUpRaw = list.find(item => item.categoryName === 'Thumb_Up')?.score ?? 0;
     const pointRaw = list.find(item => item.categoryName === 'Pointing_Up')?.score ?? 0;
     const open = palmScore(landmarks, openRaw);
-    const fist = fistRaw >= 0.52 ? fistRaw : (isFistGeometry(landmarks) ? 0.62 : 0);
+    const extendedCount = countExtendedFingers(landmarks);
+    const thumbUp = thumbUpRaw >= 0.45 ? thumbUpRaw : (isThumbUpGeometry(landmarks, size) ? 0.65 : 0);
+    const fist = thumbUp >= 0.45
+      ? 0
+      : (fistRaw >= 0.36 ? Math.max(fistRaw, 0.56) : (isFistGeometry(landmarks) ? 0.62 : 0));
     const pinchDist = size > 0.001 ? distance(thumbTip, indexTip) / size : 1;
 
     // Aim point: blend index tip & palm center so cursor stays steady even during pinch
@@ -83,6 +112,8 @@ export function summarizeHands(result) {
       size,
       open,
       fist,
+      thumbUp,
+      extendedCount,
       point: pointRaw,
       pinch: pinchDist,
       points: landmarks.map(point => [1 - point.x, point.y]),

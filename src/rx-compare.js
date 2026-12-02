@@ -10,8 +10,9 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const damp = (current, target, lambda, dt) => lerp(current, target, 1 - Math.exp(-lambda * dt));
 
 const FIST_HOLD_MS = 1200;
-const FIST_GRACE_MS = 260;
-const RELEASE_GRACE_MS = 280;
+const FIST_GRACE_MS = 420;
+const RELEASE_GRACE_MS = 320;
+const OUT_OF_FRAME_GRAB_MS = 2400;
 const RING_R = 26;
 const RING_CIRC = 2 * Math.PI * RING_R;
 
@@ -49,6 +50,8 @@ export class RxCompareView {
   #grabbed = false;
   #grabStartHandX = 0.5;
   #grabStartSplit = 0.10;
+  #outOfFrameSince = null;
+  #wasOutOfFrame = false;
   #releaseSince = null;
   #holdProgress = 0;
 
@@ -255,18 +258,23 @@ export class RxCompareView {
 
   // Called by main.js on every MediaPipe hand-grab sample (~16fps)
   handleHandSample(hands, now) {
-    const visible = (hands || []).filter(h => h.size >= 0.045);
+    // Low size floor (0.024) so smaller hands (e.g. slender/female fists at distance) are never filtered out
+    const visible = (hands || []).filter(h => h.size >= 0.024);
     const hand = visible.length > 0
       ? visible.reduce((best, h) => (h.size > best.size ? h : best), visible[0])
       : null;
 
     if (!hand) {
       this.#palmPresent = false;
-      this.#palmCentered = false;
+      this.#palmCentered = this.#grabbed;
       if (this.#grabbed) {
-        this.#releaseSince ??= now;
-        if (now - this.#releaseSince >= 420) {
+        // Keep grab alive for up to 2.4s if the fist leaves the camera edge while dragging!
+        this.#outOfFrameSince ??= now;
+        this.#wasOutOfFrame = true;
+        if (now - this.#outOfFrameSince >= OUT_OF_FRAME_GRAB_MS) {
           this.#grabbed = false;
+          this.#outOfFrameSince = null;
+          this.#wasOutOfFrame = false;
           this.#releaseSince = null;
           this.#fistStartAt = null;
           this.#holdProgress = 0;
@@ -280,22 +288,33 @@ export class RxCompareView {
     }
 
     this.#palmPresent = true;
-    const isFist = (hand.fist ?? 0) >= 0.46 && (hand.open ?? 0) < 0.45;
-    const inCenter = hand.x >= 0.22 && hand.x <= 0.78 && hand.y >= 0.14 && hand.y <= 0.86;
+    const ext = hand.extendedCount ?? 4;
+    const isFist = ((hand.fist ?? 0) >= 0.34 || ext <= 1) && (hand.open ?? 0) < 0.45;
+    // Hysteresis while grabbed: only release when the user deliberately opens their palm!
+    const isOpenRelease = (hand.open ?? 0) >= 0.46 || (ext >= 3 && (hand.fist ?? 0) < 0.30);
+    const inCenter = hand.x >= 0.18 && hand.x <= 0.82 && hand.y >= 0.12 && hand.y <= 0.88;
     this.#palmCentered = inCenter || this.#grabbed;
 
     if (this.#grabbed) {
-      if (isFist) {
+      this.#outOfFrameSince = null;
+      if (!isOpenRelease) {
         this.#releaseSince = null;
         this.#lastFistSeenAt = now;
-        // Relative drag from grab anchor so the divider never jumps when grabbed from the right edge
-        const deltaX = (hand.x - this.#grabStartHandX) * 1.55;
+        // If fist re-entered the frame after going off-edge, re-anchor smoothly with zero jump!
+        if (this.#wasOutOfFrame) {
+          this.#grabStartHandX = hand.x;
+          this.#grabStartSplit = this.#split;
+          this.#wasOutOfFrame = false;
+        }
+        const deltaX = (hand.x - this.#grabStartHandX) * 2.65;
         this.#targetSplit = clamp(this.#grabStartSplit + deltaX, 0.06, 0.94);
       } else {
         this.#releaseSince ??= now;
         if (now - this.#releaseSince >= RELEASE_GRACE_MS) {
-          // Fist opened -> release divider cleanly right where it is
+          // Deliberate open palm -> release divider cleanly right where it is
           this.#grabbed = false;
+          this.#outOfFrameSince = null;
+          this.#wasOutOfFrame = false;
           this.#releaseSince = null;
           this.#fistStartAt = null;
           this.#holdProgress = 0;
@@ -314,6 +333,8 @@ export class RxCompareView {
         this.#grabbed = true;
         this.#grabStartHandX = hand.x;
         this.#grabStartSplit = this.#split;
+        this.#outOfFrameSince = null;
+        this.#wasOutOfFrame = false;
         this.#releaseSince = null;
       }
     } else if (now - this.#lastFistSeenAt > FIST_GRACE_MS) {

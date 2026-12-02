@@ -45,7 +45,7 @@ class PoseWaveTracker {
     return wrist;
   }
 
-  update(poses, now) {
+  update(poses, now, { verticalOnly = false } = {}) {
     // 1. Pick the closest foreground person (largest shoulder span >= 0.13)
     const foreground = (poses || [])
       .filter(p => p.shoulderSpan >= 0.13 && p.leftShoulder && p.rightShoulder)
@@ -136,15 +136,19 @@ class PoseWaveTracker {
           const speedX = absX / dt;
           const speedY = absY / dt;
 
-          // Wave requires moving wrist >= 0.48 shoulder-widths at >= 2.1 shoulder-widths/sec
+          // Identical proven parameters to the interactive map — either horizontal-only or vertical-only!
           let cand = null;
           let rawSpd = 0;
-          if (absX >= 0.48 && speedX >= 2.1 && absX >= absY * 1.35) {
-            cand = dx < 0 ? 'left' : 'right';
-            rawSpd = speedX;
-          } else if (absY >= 0.52 && speedY >= 2.2 && absY >= absX * 1.4) {
-            cand = dy < 0 ? 'up' : 'down';
-            rawSpd = speedY;
+          if (verticalOnly) {
+            if (absY >= 0.48 && speedY >= 2.1 && absY >= absX * 1.4) {
+              cand = dy < 0 ? 'up' : 'down';
+              rawSpd = speedY;
+            }
+          } else {
+            if (absX >= 0.48 && speedX >= 2.1 && absX >= absY * 1.4) {
+              cand = dx < 0 ? 'left' : 'right';
+              rawSpd = speedX;
+            }
           }
 
           if (cand && rawSpd > bestRawSpeed) {
@@ -156,9 +160,7 @@ class PoseWaveTracker {
       }
     }
 
-    // Update return-swing recovery FSM:
-    // Keep opposite-direction suppression active through the entire hand return (even if user pauses briefly
-    // before pulling their hand back!), while same-direction rapid waves stay instant!
+    // Update return-swing recovery FSM (identical to interactive map!)
     if (this.#recoverDir) {
       const elapsed = now - this.#recoverSince;
       if (!anyMoving) {
@@ -181,8 +183,6 @@ class PoseWaveTracker {
 
     if (bestCandidate && now >= this.#cooldownUntil) {
       const isOppositeReturn = this.#recoverDir && OPPOSITE[this.#recoverDir] === bestCandidate;
-      // Even after recovery clears, require a genuinely strong deliberate reverse wave for 2.4s
-      // so slow/late hand returns NEVER accidentally reverse the map!
       const isLateReturn =
         this.#lastWaveDir &&
         OPPOSITE[this.#lastWaveDir] === bestCandidate &&
@@ -255,6 +255,53 @@ export class Camera {
 
   get ready() {
     return Boolean(this.#stream && this.#video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA);
+  }
+
+  // Capture a mirrored, face-centered square portrait DataURL from the live webcam stream
+  capturePortrait(person = null) {
+    if (!this.ready || !this.#video.videoWidth || !this.#video.videoHeight) return null;
+    const vw = this.#video.videoWidth;
+    const vh = this.#video.videoHeight;
+
+    // Default center-upper crop if no pose landmarks are present
+    let mirCx = 0.5;
+    let mirCy = 0.43;
+    let cropSize = Math.min(vw, vh) * 0.68;
+
+    if (person?.nose && person.nose.v >= 0.35) {
+      mirCx = person.nose.x;
+      mirCy = person.nose.y + 0.04;
+      if (person.shoulderSpan >= 0.12) {
+        cropSize = clamp(person.shoulderSpan * vw * 1.55, Math.min(vw, vh) * 0.38, Math.min(vw, vh) * 0.92);
+      }
+    } else if (person?.leftShoulder && person?.rightShoulder) {
+      mirCx = (person.leftShoulder.x + person.rightShoulder.x) * 0.5;
+      mirCy = Math.max(0.18, (person.leftShoulder.y + person.rightShoulder.y) * 0.5 - person.shoulderSpan * 0.45);
+      cropSize = clamp(person.shoulderSpan * vw * 1.65, Math.min(vw, vh) * 0.42, Math.min(vw, vh) * 0.92);
+    }
+
+    // Convert mirrored landmark X back to raw video pixel X
+    const rawCx = (1 - mirCx) * vw;
+    const rawCy = mirCy * vh;
+    const half = cropSize * 0.5;
+    const sx = clamp(rawCx - half, 0, Math.max(0, vw - cropSize));
+    const sy = clamp(rawCy - half, 0, Math.max(0, vh - cropSize));
+    const sSize = Math.min(cropSize, vw - sx, vh - sy);
+
+    const out = document.createElement('canvas');
+    out.width = 256;
+    out.height = 256;
+    const ctx = out.getContext('2d');
+    ctx.save();
+    ctx.translate(256, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(this.#video, sx, sy, sSize, sSize, 0, 0, 256, 256);
+    ctx.restore();
+    try {
+      return out.toDataURL('image/jpeg', 0.88);
+    } catch {
+      return null;
+    }
   }
 
   start() {
@@ -334,11 +381,15 @@ export class Camera {
   }
 
   setVisionMode(visionMode) {
-    const next = visionMode === 'hand-grab' ? 'hand-grab' : 'pose';
+    const next = visionMode === 'hand-grab'
+      ? 'hand-grab'
+      : visionMode === 'hybrid'
+        ? 'hybrid'
+        : 'pose';
     if (next === this.#visionMode) return;
     this.#visionMode = next;
     this.#poseTracker.reset();
-    if (next === 'hand-grab') {
+    if (next === 'hand-grab' || next === 'hybrid') {
       this.#getPoseWorker();
       this.#poseWorker?.postMessage({ signal: 'init-hand' });
     }
@@ -374,7 +425,7 @@ export class Camera {
       this.#poseWorker.addEventListener('message', event => this.#receivePose(event.data));
       this.#poseWorker.addEventListener('error', event => this.#poseFailed(event.message));
       this.#poseWorker.postMessage({ signal: 'init' });
-      if (this.#visionMode === 'hand-grab') {
+      if (this.#visionMode === 'hand-grab' || this.#visionMode === 'hybrid') {
         this.#poseWorker.postMessage({ signal: 'init-hand' });
       }
     } catch (error) {
@@ -441,7 +492,15 @@ export class Camera {
       this.onSample({ kind: 'hand-grab', time: message.time, result: message.hands || [] });
       return;
     }
-    const result = this.#poseTracker.update(message.poses, message.time);
+    if (message.kind === 'hybrid') {
+      const hands = message.hands || [];
+      this.onSample({ kind: 'hand-grab', time: message.time, result: hands });
+      // Same proven horizontal wave tracker as the interactive pharmacy map!
+      const result = this.#poseTracker.update(message.poses, message.time, { verticalOnly: false });
+      this.onSample({ kind: 'pose', time: message.time, result });
+      return;
+    }
+    const result = this.#poseTracker.update(message.poses, message.time, { verticalOnly: false });
     this.onSample({ kind: 'pose', time: message.time, result });
   }
 
@@ -475,22 +534,24 @@ export class Camera {
       this.#qrFailed('The QR worker stopped responding.');
     }
 
-    // 2. Dedicated Pose/Hand worker (~16fps) — runs PoseLandmarker for waves OR GestureRecognizer for RX fist-grab
-    const wantHand = this.#visionMode === 'hand-grab';
-    const workerReady = wantHand ? this.#handReady : this.#poseReady;
+    // 2. Dedicated Pose/Hand worker (~16fps) — runs PoseLandmarker, GestureRecognizer, or both ('hybrid')
+    const isHandOnly = this.#visionMode === 'hand-grab';
+    const isHybrid = this.#visionMode === 'hybrid';
+    const workerReady = isHandOnly ? this.#handReady : isHybrid ? (this.#poseReady && this.#handReady) : this.#poseReady;
     if (this.#poseWorker && workerReady && !this.#poseJob && !this.#cardTracking && now >= this.#blockedUntil) {
       if (now - this.#lastPose >= 58) {
         const job = { id: ++this.#id, time: now, generation: this.#generation };
         this.#poseJob = job;
         this.#lastPose = now;
         try {
-          const size = wantHand ? 256 : 192;
+          const size = (isHandOnly || isHybrid) ? 256 : 192;
           const bitmap = await createImageBitmap(this.#video, { resizeWidth: size, resizeHeight: size });
           if (this.#poseJob !== job || job.generation !== this.#generation || !this.#poseWorker) {
             bitmap.close();
             if (this.#poseJob === job) this.#poseJob = null;
           } else {
-            this.#poseWorker.postMessage({ ...job, kind: wantHand ? 'hand' : 'pose', frame: bitmap }, [bitmap]);
+            const kind = isHandOnly ? 'hand' : isHybrid ? 'hybrid' : 'pose';
+            this.#poseWorker.postMessage({ ...job, kind, frame: bitmap }, [bitmap]);
           }
         } catch (error) {
           if (this.#poseJob === job) this.#poseJob = null;

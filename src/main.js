@@ -34,6 +34,7 @@ let lastHandState = null;
 let lastMotionState = null;
 let lastRxHands = [];
 let lastRxGrabState = null;
+let lastOnlineGesture = null;
 let lastQrDebug = '';
 let lastQrHitAt = -Infinity;
 let lastQrPose = null;
@@ -49,6 +50,7 @@ const stage = new Stage(root, {
     gestures.width = w;
     gestures.height = h;
   },
+  capturePhoto: () => camera.capturePortrait(lastMotionState?.person),
 });
 
 function clearHoveredButton() {
@@ -161,9 +163,16 @@ function openTopic(next) {
   step = 0;
   lastRxHands = [];
   lastRxGrabState = null;
+  lastOnlineGesture = null;
   clearHoveredButton();
   setMode('transition');
-  camera.setVisionMode(next.interactive === 'rx' ? 'hand-grab' : 'pose');
+  camera.setVisionMode(
+    next.interactive === 'rx'
+      ? 'hand-grab'
+      : next.interactive === 'online'
+        ? 'hybrid'
+        : 'pose'
+  );
   camera.prepareHands();
   stage.transition(topic, point, () => setMode('module'));
 }
@@ -268,6 +277,18 @@ function readSample({ kind, time, result }) {
     lastRxHands = Array.isArray(result) ? result : [];
     if (stage.rxView) {
       lastRxGrabState = stage.rxView.handleHandSample(lastRxHands, time);
+    } else if (stage.onlineView) {
+      lastOnlineGesture = stage.onlineView.handleHandSample(lastRxHands, time);
+      if (lastOnlineGesture?.fired === 'up' || lastOnlineGesture?.fired === 'down') {
+        lastWaveFlash = lastOnlineGesture.fired === 'up' ? 'WAVE ↑' : 'WAVE ↓';
+        lastWaveFlashUntil = time + 650;
+      } else if (lastOnlineGesture?.fired === 'next') {
+        lastWaveFlash = '👍 NEXT STEP';
+        lastWaveFlashUntil = time + 900;
+      } else if (lastOnlineGesture?.fired === 'back') {
+        lastWaveFlash = '✊ PREV STEP';
+        lastWaveFlashUntil = time + 900;
+      }
     }
     return;
   }
@@ -284,6 +305,10 @@ function readSample({ kind, time, result }) {
         stage.mapView.stepDistrict(cmd === 'left' ? 1 : -1);
       } else if (currentMode === 'module' && stage.fortuneView) {
         stage.fortuneView.spin(cmd === 'left' ? -1 : 1, speed);
+      } else if (currentMode === 'module' && stage.onlineView) {
+        if (stage.onlineView.canAcceptWave(time)) {
+          stage.onlineView.stepVertical(cmd === 'left' ? 1 : -1);
+        }
       } else if (currentMode === 'module' && topic) {
         const nextStep = cmd === 'left' ? 1 : 0;
         if (nextStep !== step) {
@@ -293,8 +318,16 @@ function readSample({ kind, time, result }) {
       }
     } else if (cmd === 'up' || cmd === 'down') {
       const pct = Math.round(speed * 100);
-      lastWaveFlash = (cmd === 'up' ? 'WAVE ↑ ' : 'WAVE ↓ ') + `${pct}%`;
-      lastWaveFlashUntil = time + 900;
+      if (currentMode === 'module' && stage.onlineView) {
+        if (stage.onlineView.canAcceptWave(time)) {
+          lastWaveFlash = (cmd === 'up' ? 'WAVE ↑ ' : 'WAVE ↓ ') + `${pct}%`;
+          lastWaveFlashUntil = time + 900;
+          stage.onlineView.stepVertical(cmd === 'up' ? 1 : -1);
+        }
+      } else {
+        lastWaveFlash = (cmd === 'up' ? 'WAVE ↑ ' : 'WAVE ↓ ') + `${pct}%`;
+        lastWaveFlashUntil = time + 900;
+      }
     }
     return;
   }
@@ -356,17 +389,20 @@ function renderCameraDebug(now) {
   debugCtx.lineWidth = 1;
   debugCtx.strokeRect(w * 0.14, h * 0.14, w * 0.72, h * 0.72);
 
-  // In RX module: draw 21-point hand skeleton & fist-grab progress in debug window
-  if (topic?.interactive === 'rx') {
+  // In RX or Online Pharmacy module: draw 21-point hand skeleton & gesture status in debug window
+  if (topic?.interactive === 'rx' || topic?.interactive === 'online') {
     const hand = lastRxHands[0] || null;
     if (hand?.points?.length === 21 && camera.ready) {
       const pts = hand.points;
-      const isFist = (hand.fist ?? 0) >= 0.46 && (hand.open ?? 0) < 0.45;
-      debugCtx.strokeStyle = lastRxGrabState?.grabbed
-        ? '#38a3e8'
-        : isFist
-          ? '#ffffff'
-          : 'rgba(56, 163, 232, 0.85)';
+      const isThumbUp = (hand.thumbUp ?? 0) >= 0.45;
+      const isFist = !isThumbUp && (hand.fist ?? 0) >= 0.46 && (hand.open ?? 0) < 0.45;
+      debugCtx.strokeStyle = isThumbUp
+        ? '#22c55e'
+        : lastRxGrabState?.grabbed
+          ? '#38a3e8'
+          : isFist
+            ? '#ffffff'
+            : 'rgba(56, 163, 232, 0.85)';
       debugCtx.lineWidth = 1.6;
       debugCtx.beginPath();
       for (const [a, b] of HAND_CONNECTIONS) {
@@ -383,6 +419,26 @@ function renderCameraDebug(now) {
     }
 
     const qrRecent = now - lastQrHitAt < 900;
+    if (topic.interactive === 'online') {
+      const og = lastOnlineGesture;
+      const waveRecent = now < lastWaveFlashUntil;
+      const tone = qrRecent || waveRecent || (og?.holdProgress ?? 0) > 0 || hand ? 'active' : status.camera === 'ready' ? 'ready' : 'muted';
+      if (debugDot.dataset.tone !== tone) debugDot.dataset.tone = tone;
+      const label = qrRecent
+        ? `QR · ${lastQrDebug.slice(0, 18)}`
+        : waveRecent
+          ? lastWaveFlash
+          : (og?.holdProgress ?? 0) > 0.02
+            ? `${og.holdType === 'next' ? '👍 NEXT' : '✊ BACK'} · ${Math.round(og.holdProgress * 100)}%`
+            : hand
+              ? 'HAND · ←→ / 👍 / ✊'
+              : status.camera === 'ready'
+                ? 'WAVE ←→ · 👍 NEXT · ✊ BACK'
+                : `CAM · ${status.camera.toUpperCase()}`;
+      if (debugMode.textContent !== label) debugMode.textContent = label;
+      return;
+    }
+
     const g = lastRxGrabState;
     const tone = qrRecent || g?.grabbed || (g?.progress ?? 0) > 0 || hand ? 'active' : status.camera === 'ready' ? 'ready' : 'muted';
     if (debugDot.dataset.tone !== tone) debugDot.dataset.tone = tone;
@@ -550,6 +606,16 @@ document.addEventListener('keydown', event => {
     stage.rxView.nudgeSplit(0.08);
   } else if (event.key === 'ArrowLeft' && stage.rxView) {
     stage.rxView.nudgeSplit(-0.08);
+  } else if (event.key === 'ArrowRight' && stage.onlineView) {
+    stage.onlineView.stepHorizontal(1);
+  } else if (event.key === 'ArrowLeft' && stage.onlineView) {
+    stage.onlineView.stepHorizontal(-1);
+  } else if (event.key === 'ArrowUp' && stage.onlineView) {
+    event.preventDefault();
+    stage.onlineView.stepVertical(-1);
+  } else if (event.key === 'ArrowDown' && stage.onlineView) {
+    event.preventDefault();
+    stage.onlineView.stepVertical(1);
   } else if (event.code === 'Space' && stage.fortuneView) {
     event.preventDefault();
     stage.fortuneView.spin(1, 0.85);

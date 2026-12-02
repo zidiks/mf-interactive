@@ -1,6 +1,7 @@
 import { AsciiBackground } from './ascii-bg.js';
 import { FortuneWheelView } from './fortune-wheel.js';
 import { MODULES } from './modules.js';
+import { OnlinePharmacyView } from './online-pharmacy.js';
 import { PharmacyMapView } from './pharmacy-map.js';
 import { RxCompareView } from './rx-compare.js';
 
@@ -140,17 +141,20 @@ export class Stage {
   #mapView = null;
   #fortuneView = null;
   #rxView = null;
+  #onlineView = null;
   #toastTimer = null;
   #onOpenTopic;
   #onExitTopic;
   #onResize;
+  #capturePhoto;
   #lastCursor = null;
 
-  constructor(root, { onOpenTopic, onExitTopic, onResize } = {}) {
+  constructor(root, { onOpenTopic, onExitTopic, onResize, capturePhoto } = {}) {
     this.root = root;
     this.#onOpenTopic = onOpenTopic || (() => {});
     this.#onExitTopic = onExitTopic || (() => {});
     this.#onResize = onResize || (() => {});
+    this.#capturePhoto = capturePhoto || (() => null);
     this.scenes = root.querySelector('#scenes');
     this.bgCanvas = root.querySelector('#ascii-bg');
     this.canvas = root.querySelector('#pulse');
@@ -202,6 +206,10 @@ export class Stage {
 
   get rxView() {
     return this.#rxView;
+  }
+
+  get onlineView() {
+    return this.#onlineView;
   }
 
   setPoint(point) {
@@ -259,6 +267,10 @@ export class Stage {
       this.#rxView.destroy();
       this.#rxView = null;
     }
+    if (this.#onlineView) {
+      this.#onlineView.destroy();
+      this.#onlineView = null;
+    }
     if (!topic) {
       this.#bg?.setDimmed(false);
       this.#bg?.start();
@@ -282,6 +294,12 @@ export class Stage {
     if (topic.interactive === 'rx') {
       this.#rxView = new RxCompareView();
       return this.#rxView.element;
+    }
+    if (topic.interactive === 'online') {
+      this.#onlineView = new OnlinePharmacyView({
+        capturePhoto: () => this.#capturePhoto(),
+      });
+      return this.#onlineView.element;
     }
     return this.#buildInfoModuleScene(topic, step);
   }

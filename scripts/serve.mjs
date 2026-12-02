@@ -20,13 +20,16 @@ const contentTypes = {
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.woff2': 'font/woff2',
   '.task': 'application/octet-stream',
   '.wasm': 'application/wasm',
 };
 const contentSecurityPolicy = [
   "default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'",
-  "style-src 'self' 'unsafe-inline'", "img-src 'self' data: https://minfarm.by",
+  "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
   "media-src 'self' blob:",
   "font-src 'self'", "connect-src 'self'", "worker-src 'self'",
   "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'",

@@ -15,7 +15,7 @@ const modules = {
     title: ['ИНТЕРНЕТ-', 'АПТЕКА'],
     caption: 'Поиск наличия и бронирование лекарственных средств онлайн',
     width: 612,
-    interactive: 'info',
+    interactive: 'online',
   },
   rx: {
     id: 'rx',
