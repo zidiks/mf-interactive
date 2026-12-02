@@ -1,17 +1,24 @@
-import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
+import { FilesetResolver, GestureRecognizer, PoseLandmarker } from '@mediapipe/tasks-vision';
+import { summarizeHands } from './gestures.js';
 
-let landmarker = null;
-let activeDelegate = 'GPU';
+let poseLandmarker = null;
+let poseDelegate = 'GPU';
+let poseInitPromise = null;
+
+let handRecognizer = null;
+let handDelegate = 'GPU';
+let handInitPromise = null;
+
 let filesetPromise = null;
-let initPromise = null;
-let lastVideoTime = -1;
+let lastPoseTime = -1;
+let lastHandTime = -1;
 
 async function getFileset() {
   filesetPromise ??= FilesetResolver.forVisionTasks(new URL('./wasm', self.location.href).href);
   return filesetPromise;
 }
 
-async function createLandmarker(files, delegate) {
+async function createPoseLandmarker(files, delegate) {
   const options = {
     baseOptions: {
       modelAssetPath: new URL('./pose_landmarker_lite.task', self.location.href).href,
@@ -27,26 +34,61 @@ async function createLandmarker(files, delegate) {
   return PoseLandmarker.createFromOptions(files, options);
 }
 
+async function createHandRecognizer(files, delegate) {
+  const options = {
+    baseOptions: {
+      modelAssetPath: new URL('./gesture_recognizer.task', self.location.href).href,
+      delegate,
+    },
+    runningMode: 'VIDEO',
+    numHands: 1,
+    minHandDetectionConfidence: 0.35,
+    minHandPresenceConfidence: 0.35,
+    minTrackingConfidence: 0.35,
+    cannedGesturesClassifierOptions: {
+      categoryAllowlist: ['Open_Palm', 'Closed_Fist'],
+      scoreThreshold: 0.45,
+    },
+  };
+  if (delegate === 'GPU') options.canvas = new OffscreenCanvas(256, 256);
+  return GestureRecognizer.createFromOptions(files, options);
+}
+
 function initPose() {
-  initPromise ??= (async () => {
+  poseInitPromise ??= (async () => {
     const files = await getFileset();
     try {
-      activeDelegate = 'GPU';
-      landmarker = await createLandmarker(files, 'GPU');
+      poseDelegate = 'GPU';
+      poseLandmarker = await createPoseLandmarker(files, 'GPU');
     } catch {
-      activeDelegate = 'CPU';
-      landmarker = await createLandmarker(files, 'CPU');
+      poseDelegate = 'CPU';
+      poseLandmarker = await createPoseLandmarker(files, 'CPU');
     }
-    self.postMessage({ signal: 'pose-ready', delegate: activeDelegate });
+    self.postMessage({ signal: 'pose-ready', delegate: poseDelegate });
   })().catch(error => {
     self.postMessage({ signal: 'pose-error', error: String(error) });
+  });
+}
+
+function initHand() {
+  handInitPromise ??= (async () => {
+    const files = await getFileset();
+    try {
+      handDelegate = 'GPU';
+      handRecognizer = await createHandRecognizer(files, 'GPU');
+    } catch {
+      handDelegate = 'CPU';
+      handRecognizer = await createHandRecognizer(files, 'CPU');
+    }
+    self.postMessage({ signal: 'hand-ready', delegate: handDelegate });
+  })().catch(error => {
+    self.postMessage({ signal: 'hand-error', error: String(error) });
   });
 }
 
 function pick(lm, idx) {
   const p = lm[idx];
   if (!p) return null;
-  // Mirror X (1 - x) to match visitor view
   return { x: 1 - p.x, y: p.y, v: p.visibility ?? 1 };
 }
 
@@ -76,37 +118,68 @@ self.addEventListener('message', async ({ data }) => {
     initPose();
     return;
   }
+  if (data.signal === 'init-hand') {
+    initHand();
+    return;
+  }
 
-  const { id, frame, time } = data;
+  const { id, kind = 'pose', frame, time } = data;
   try {
-    if (!landmarker) {
-      self.postMessage({ id, time, poses: [] });
+    if (kind === 'hand') {
+      if (!handRecognizer) {
+        self.postMessage({ id, kind, time, hands: [] });
+        return;
+      }
+      const ts = Math.max(lastHandTime + 1, Math.floor(time));
+      lastHandTime = ts;
+      let raw;
+      try {
+        raw = handRecognizer.recognizeForVideo(frame, ts);
+      } catch (gpuError) {
+        if (handDelegate === 'GPU') {
+          handRecognizer.close?.();
+          const files = await getFileset();
+          handDelegate = 'CPU';
+          handRecognizer = await createHandRecognizer(files, 'CPU');
+          const retryTs = Math.max(lastHandTime + 1, Math.floor(performance.now()));
+          lastHandTime = retryTs;
+          raw = handRecognizer.recognizeForVideo(frame, retryTs);
+        } else {
+          throw gpuError;
+        }
+      }
+      self.postMessage({ id, kind, time, hands: summarizeHands(raw) });
       return;
     }
 
-    const ts = Math.max(lastVideoTime + 1, Math.floor(time));
-    lastVideoTime = ts;
+    if (!poseLandmarker) {
+      self.postMessage({ id, kind: 'pose', time, poses: [] });
+      return;
+    }
+
+    const ts = Math.max(lastPoseTime + 1, Math.floor(time));
+    lastPoseTime = ts;
 
     let raw;
     try {
-      raw = landmarker.detectForVideo(frame, ts);
+      raw = poseLandmarker.detectForVideo(frame, ts);
     } catch (gpuError) {
-      if (activeDelegate === 'GPU') {
-        landmarker.close?.();
+      if (poseDelegate === 'GPU') {
+        poseLandmarker.close?.();
         const files = await getFileset();
-        activeDelegate = 'CPU';
-        landmarker = await createLandmarker(files, 'CPU');
-        const retryTs = Math.max(lastVideoTime + 1, Math.floor(performance.now()));
-        lastVideoTime = retryTs;
-        raw = landmarker.detectForVideo(frame, retryTs);
+        poseDelegate = 'CPU';
+        poseLandmarker = await createPoseLandmarker(files, 'CPU');
+        const retryTs = Math.max(lastPoseTime + 1, Math.floor(performance.now()));
+        lastPoseTime = retryTs;
+        raw = poseLandmarker.detectForVideo(frame, retryTs);
       } else {
         throw gpuError;
       }
     }
 
-    self.postMessage({ id, time, poses: summarizePoses(raw) });
+    self.postMessage({ id, kind: 'pose', time, poses: summarizePoses(raw) });
   } catch (error) {
-    self.postMessage({ id, time, error: String(error) });
+    self.postMessage({ id, kind, time, error: String(error) });
   } finally {
     frame.close();
   }

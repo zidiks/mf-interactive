@@ -32,6 +32,8 @@ let noticeTimer = null;
 let cardLaunchTimer = null;
 let lastHandState = null;
 let lastMotionState = null;
+let lastRxHands = [];
+let lastRxGrabState = null;
 let lastQrDebug = '';
 let lastQrHitAt = -Infinity;
 let lastQrPose = null;
@@ -157,8 +159,11 @@ function openTopic(next) {
   if (!next) return;
   topic = next;
   step = 0;
+  lastRxHands = [];
+  lastRxGrabState = null;
   clearHoveredButton();
   setMode('transition');
+  camera.setVisionMode(next.interactive === 'rx' ? 'hand-grab' : 'pose');
   camera.prepareHands();
   stage.transition(topic, point, () => setMode('module'));
 }
@@ -167,8 +172,11 @@ function exitToIdle() {
   if (!topic) return;
   topic = null;
   step = 0;
+  lastRxHands = [];
+  lastRxGrabState = null;
   card.reset();
   clearHoveredButton();
+  camera.setVisionMode('pose');
   stage.show(null);
   setMode('idle');
   stage.flashGesture('↑ Главный экран', 'blue');
@@ -256,6 +264,14 @@ function readSample({ kind, time, result }) {
 
   if (time - card.lastSeenAt < 500 || currentMode !== 'module') return;
 
+  if (kind === 'hand-grab') {
+    lastRxHands = Array.isArray(result) ? result : [];
+    if (stage.rxView) {
+      lastRxGrabState = stage.rxView.handleHandSample(lastRxHands, time);
+    }
+    return;
+  }
+
   if (kind === 'pose') {
     lastMotionState = result;
     const cmd = result?.command;
@@ -339,6 +355,51 @@ function renderCameraDebug(now) {
   debugCtx.strokeStyle = 'rgba(56, 163, 232, 0.28)';
   debugCtx.lineWidth = 1;
   debugCtx.strokeRect(w * 0.14, h * 0.14, w * 0.72, h * 0.72);
+
+  // In RX module: draw 21-point hand skeleton & fist-grab progress in debug window
+  if (topic?.interactive === 'rx') {
+    const hand = lastRxHands[0] || null;
+    if (hand?.points?.length === 21 && camera.ready) {
+      const pts = hand.points;
+      const isFist = (hand.fist ?? 0) >= 0.46 && (hand.open ?? 0) < 0.45;
+      debugCtx.strokeStyle = lastRxGrabState?.grabbed
+        ? '#38a3e8'
+        : isFist
+          ? '#ffffff'
+          : 'rgba(56, 163, 232, 0.85)';
+      debugCtx.lineWidth = 1.6;
+      debugCtx.beginPath();
+      for (const [a, b] of HAND_CONNECTIONS) {
+        debugCtx.moveTo(pts[a][0] * w, pts[a][1] * h);
+        debugCtx.lineTo(pts[b][0] * w, pts[b][1] * h);
+      }
+      debugCtx.stroke();
+      for (let i = 0; i < pts.length; i++) {
+        debugCtx.fillStyle = (i === 4 || i === 8 || i === 12 || i === 16 || i === 20) ? '#ffffff' : '#38a3e8';
+        debugCtx.beginPath();
+        debugCtx.arc(pts[i][0] * w, pts[i][1] * h, 2.3, 0, Math.PI * 2);
+        debugCtx.fill();
+      }
+    }
+
+    const qrRecent = now - lastQrHitAt < 900;
+    const g = lastRxGrabState;
+    const tone = qrRecent || g?.grabbed || (g?.progress ?? 0) > 0 || hand ? 'active' : status.camera === 'ready' ? 'ready' : 'muted';
+    if (debugDot.dataset.tone !== tone) debugDot.dataset.tone = tone;
+    const label = qrRecent
+      ? `QR · ${lastQrDebug.slice(0, 18)}`
+      : g?.grabbed
+        ? 'GRABBED · DRAG ← →'
+        : (g?.progress ?? 0) > 0.01
+          ? `FIST HOLD · ${Math.round(g.progress * 100)}%`
+          : g?.palmCentered
+            ? 'PALM CENTER · FIST 1.2S'
+            : status.camera === 'ready'
+              ? 'SHOW PALM IN CENTER'
+              : `CAM · ${status.camera.toUpperCase()}`;
+    if (debugMode.textContent !== label) debugMode.textContent = label;
+    return;
+  }
 
   // Draw upper-body pose skeleton (shoulders, elbows, wrists) in debug window — head is muted to show it's ignored!
   const pose = lastMotionState;
@@ -485,6 +546,10 @@ document.addEventListener('keydown', event => {
     stage.fortuneView.spin(1, 0.72);
   } else if (event.key === 'ArrowLeft' && stage.fortuneView) {
     stage.fortuneView.spin(-1, 0.72);
+  } else if (event.key === 'ArrowRight' && stage.rxView) {
+    stage.rxView.nudgeSplit(0.08);
+  } else if (event.key === 'ArrowLeft' && stage.rxView) {
+    stage.rxView.nudgeSplit(-0.08);
   } else if (event.code === 'Space' && stage.fortuneView) {
     event.preventDefault();
     stage.fortuneView.spin(1, 0.85);

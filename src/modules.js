@@ -24,7 +24,7 @@ const modules = {
     title: ['ЭЛЕКТРОННЫЕ', 'РЕЦЕПТЫ'],
     caption: 'Единый цифровой контур отпуска по электронному рецепту',
     width: 571,
-    interactive: 'info',
+    interactive: 'rx',
   },
   fortune: {
     id: 'fortune',

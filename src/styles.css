@@ -569,7 +569,440 @@ ul { padding: 0; list-style: none; }
   100% { opacity: 1; transform: scale(1.04) translateY(0); }
 }
 
-/* Info Module Scene (Online / RX) — Editorial Light Style */
+/* ==========================================================================
+   Split-Screen Electronic Prescriptions Module (Paper vs Electronic)
+   ========================================================================== */
+.rx-scene {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+}
+
+.rx-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 90px clamp(48px, 6vw, 110px) 84px;
+}
+
+.rx-layer-paper {
+  background:
+    repeating-linear-gradient(
+      0deg,
+      rgba(120, 113, 102, 0.035) 0px,
+      rgba(120, 113, 102, 0.035) 1px,
+      transparent 1px,
+      transparent 28px
+    ),
+    radial-gradient(circle at 30% 35%, #f9f7f2 0%, #f1ede4 68%, #e8e2d5 100%);
+  color: #3f3b35;
+}
+
+.rx-layer-digital {
+  background: radial-gradient(circle at 68% 35%, #ffffff 0%, #f6fafe 62%, #eaf3fb 100%);
+  color: var(--ink-strong);
+}
+
+.rx-inner {
+  width: 100%;
+  max-width: 1220px;
+  height: 460px;
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr;
+  align-items: center;
+  gap: clamp(36px, 5vw, 84px);
+}
+
+.rx-copy {
+  align-self: start;
+  padding-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.rx-kicker {
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+
+.rx-layer-digital .rx-kicker {
+  color: var(--blue);
+}
+
+.rx-heading {
+  font-size: clamp(38px, 4vw, 56px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.08;
+}
+
+.rx-layer-paper .rx-heading {
+  color: #3b3730;
+}
+
+.rx-layer-digital .rx-heading {
+  color: var(--ink-strong);
+}
+
+.rx-lead {
+  font-size: clamp(16px, 1.3vw, 19px);
+  line-height: 1.5;
+  color: #6b655b;
+  max-width: 520px;
+}
+
+.rx-layer-digital .rx-lead {
+  color: var(--muted);
+}
+
+.rx-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.rx-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-size: clamp(14.5px, 1.15vw, 16.5px);
+  line-height: 1.42;
+}
+
+.rx-bullet {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  transform: translateY(-1px);
+}
+
+.rx-list-paper .rx-bullet {
+  background: #a89f91;
+}
+
+.rx-list-digital .rx-bullet {
+  background: var(--blue);
+  box-shadow: 0 0 0 3px rgba(0, 90, 161, 0.14);
+}
+
+.rx-strong {
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+
+.rx-footnote {
+  margin-top: 4px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted-light);
+  max-width: 480px;
+}
+
+.rx-stage-art {
+  display: grid;
+  place-items: center;
+}
+
+/* Archival Paper Prescription Card (Left Layer) */
+.paper-sheet {
+  position: relative;
+  width: min(440px, 100%);
+  padding: 32px 34px 28px;
+  background: #fdfbf6;
+  border: 1px solid rgba(120, 110, 95, 0.24);
+  border-radius: 6px;
+  box-shadow: 0 22px 46px rgba(62, 54, 42, 0.10), 0 2px 6px rgba(62, 54, 42, 0.06);
+  transform: rotate(-1.4deg);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: #4a443c;
+}
+
+.paper-sheet-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(120, 110, 95, 0.22);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: #857c6f;
+}
+
+.paper-title {
+  text-align: center;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: #4a443c;
+}
+
+.paper-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  color: #787064;
+}
+
+.paper-row {
+  display: flex;
+  justify-content: space-between;
+  border-bottom: 1px dashed rgba(120, 110, 95, 0.26);
+  padding-bottom: 4px;
+}
+
+.paper-hand {
+  font-style: italic;
+  color: #4a5568;
+}
+
+.paper-rx-block {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 6px 0;
+}
+
+.paper-rp {
+  font-size: 18px;
+  font-style: italic;
+  font-weight: 500;
+  color: #6b645a;
+}
+
+.paper-scribble {
+  flex: 1;
+  height: 84px;
+  fill: none;
+  stroke: #5b6b82;
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: 0.65;
+}
+
+.paper-stamp {
+  position: absolute;
+  right: 28px;
+  bottom: 48px;
+  width: 74px;
+  height: 74px;
+  border-radius: 50%;
+  border: 2px dashed rgba(59, 98, 148, 0.42);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: rgba(59, 98, 148, 0.55);
+  transform: rotate(-14deg);
+}
+
+.paper-sign {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: #8b8275;
+}
+
+/* Modern Electronic Prescription 3D WebGL Plastic Card (Right Layer) */
+.rx-card-3d-stage {
+  position: relative;
+  width: min(540px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.rx-card-gl-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+
+.rx-card-fallback {
+  display: block;
+  width: 92%;
+  border-radius: 22px;
+  box-shadow: 0 24px 52px rgba(0, 70, 138, 0.22);
+}
+
+/* Compact Floating Callout Cards Around 3D Card */
+.rx-float-card {
+  position: absolute;
+  z-index: 2;
+  width: 212px;
+  padding: 16px 18px 14px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow:
+    0 0 0 5px rgba(255, 255, 255, 0.48),
+    0 16px 36px rgba(0, 70, 138, 0.11),
+    0 2px 8px rgba(0, 70, 138, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.rx-float-discount {
+  top: -20px;
+  right: -14px;
+  animation: rx-float-a 6.8s ease-in-out infinite;
+}
+
+.rx-float-issued {
+  bottom: -24px;
+  left: -14px;
+  animation: rx-float-b 7.4s ease-in-out infinite;
+}
+
+.rx-float-title {
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--ink-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.rx-float-sub {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.rx-float-icon {
+  margin-top: 10px;
+  color: var(--blue-bright);
+  opacity: 0.9;
+}
+
+@keyframes rx-float-a {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -7px, 0); }
+}
+
+@keyframes rx-float-b {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, 7px, 0); }
+}
+
+/* Luminous Particle Beam & 3-Second Fist-Grab Handle */
+.rx-beam-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.rx-handle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  width: 56px;
+  height: 56px;
+  margin-left: -28px;
+  margin-top: -28px;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.rx-handle-disc {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 8px 24px rgba(0, 90, 161, 0.18), 0 2px 6px rgba(0, 90, 161, 0.08);
+  opacity: 0;
+  transform: scale(0.55);
+  transition: opacity 220ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
+}
+
+.rx-handle[data-state="ready"] .rx-handle-disc,
+.rx-handle[data-state="holding"] .rx-handle-disc,
+.rx-handle[data-state="grabbed"] .rx-handle-disc {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.rx-handle[data-state="grabbed"] .rx-handle-disc {
+  box-shadow: 0 10px 30px rgba(11, 132, 200, 0.28), 0 0 0 6px rgba(56, 163, 232, 0.16);
+}
+
+.rx-handle-svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  transform: rotate(-90deg);
+}
+
+.rx-ring-bg {
+  fill: none;
+  stroke: rgba(0, 90, 161, 0.20);
+  stroke-width: 2.2;
+}
+
+.rx-ring-fill {
+  fill: none;
+  stroke: var(--blue);
+  stroke-width: 3.4;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 70ms linear;
+}
+
+.rx-handle-core {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  background: var(--blue);
+  box-shadow: 0 0 0 4px rgba(0, 90, 161, 0.14);
+  transition: transform 160ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+
+.rx-handle[data-state="ready"] .rx-handle-core {
+  transform: scale(1.22);
+  background: var(--blue-bright);
+  box-shadow: 0 0 0 7px rgba(11, 132, 200, 0.22);
+}
+
+.rx-handle[data-state="holding"] .rx-handle-core {
+  transform: scale(1.1);
+  background: var(--blue);
+  box-shadow: 0 0 0 8px rgba(0, 90, 161, 0.22);
+}
+
+.rx-handle[data-state="grabbed"] .rx-handle-core {
+  transform: scale(1.38);
+  background: var(--blue-light);
+  box-shadow: 0 0 0 10px rgba(56, 163, 232, 0.28);
+}
+
+/* Info Module Scene (Online) — Editorial Light Style */
 .info-module {
   background: radial-gradient(circle at 50% 35%, #ffffff 0%, #f7fafd 65%, #eef3f9 100%);
   padding: 96px 76px 76px;

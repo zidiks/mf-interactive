@@ -864,8 +864,8 @@ export class PharmacyMapView {
       projected.push({ ph, proj, distFromCenter });
     }
 
-    // Cluster nearby pharmacies on screen so dense towns show clean "3+" / "5+" badges
-    const clusterRadius = 34;
+    // Cluster nearby pharmacies on screen so dense towns show clean "3+" / "5+" badges & big avatars never collide
+    const clusterRadius = 46;
     const clusters = [];
     for (const item of projected) {
       let placed = false;
@@ -922,11 +922,11 @@ export class PharmacyMapView {
       const isAvatar = count < 3 && avatarClusterSet.has(c);
 
       // Check if a cluster or avatar occupies the district focal point so we don't draw a dot over its label
-      if (this.#activePinScreen && Math.hypot(c.x - this.#activePinScreen.x, c.y - this.#activePinScreen.y) < 38) {
+      if (this.#activePinScreen && Math.hypot(c.x - this.#activePinScreen.x, c.y - this.#activePinScreen.y) < 52) {
         const badgeR = count >= 3
           ? clamp((14 + Math.min(count, 16) * 0.38) * lerp(0.88, 1.12, this.#fisheyeMix), 13, 21)
           : isAvatar
-            ? clamp(28 * lerp(0.94, 1.12, this.#fisheyeMix), 25, 33)
+            ? clamp(40 * lerp(0.95, 1.12, this.#fisheyeMix), 36, 46)
             : 9;
         centerCluster = { x: c.x, y: c.y, r: badgeR };
       }
@@ -960,7 +960,7 @@ export class PharmacyMapView {
         ctx.fillText(`${count}+`, 0, 0.5);
       } else if (isAvatar) {
         // Large circular pharmacy avatar with REAL photo from api.minfarm.by
-        const r = clamp(28 * lerp(0.94, 1.12, this.#fisheyeMix), 25, 33);
+        const r = clamp(40 * lerp(0.95, 1.12, this.#fisheyeMix), 36, 46);
         const photoUrl = c.items.find(p => p.img)?.img;
         const photoImg = getPharmacyPhoto(photoUrl);
 

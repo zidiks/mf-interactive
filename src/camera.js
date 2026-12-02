@@ -13,10 +13,13 @@ class PoseWaveTracker {
     left: { history: [], lastX: 0, lastY: 0, lastAt: -Infinity },
     right: { history: [], lastX: 0, lastY: 0, lastAt: -Infinity },
   };
+  // Return-swing & opposite-direction guard FSM
   #inStrokeDir = null;
   #inStrokeHand = null;
   #recoverDir = null;
   #recoverSince = -Infinity;
+  #lastWaveDir = null;
+  #lastWaveAt = -Infinity;
   #quietSince = null;
   #cooldownUntil = -Infinity;
 
@@ -29,6 +32,8 @@ class PoseWaveTracker {
     this.#inStrokeHand = null;
     this.#recoverDir = null;
     this.#recoverSince = -Infinity;
+    this.#lastWaveDir = null;
+    this.#lastWaveAt = -Infinity;
     this.#quietSince = null;
   }
 
@@ -152,20 +157,20 @@ class PoseWaveTracker {
     }
 
     // Update return-swing recovery FSM:
-    // Keep opposite-direction suppression active for at least 900ms (even if user briefly pauses at end of wave
-    // before pulling their hand back!), while same-direction rapid waves remain instant!
+    // Keep opposite-direction suppression active through the entire hand return (even if user pauses briefly
+    // before pulling their hand back!), while same-direction rapid waves stay instant!
     if (this.#recoverDir) {
       const elapsed = now - this.#recoverSince;
       if (!anyMoving) {
         this.#quietSince ??= now;
-        if (elapsed >= 900 && now - this.#quietSince >= 350) {
+        if (elapsed >= 1200 && now - this.#quietSince >= 450) {
           this.#recoverDir = null;
           this.#quietSince = null;
         }
       } else {
         this.#quietSince = null;
       }
-      if (this.#recoverDir && elapsed >= 1500) {
+      if (this.#recoverDir && elapsed >= 2200) {
         this.#recoverDir = null;
         this.#quietSince = null;
       }
@@ -176,8 +181,15 @@ class PoseWaveTracker {
 
     if (bestCandidate && now >= this.#cooldownUntil) {
       const isOppositeReturn = this.#recoverDir && OPPOSITE[this.#recoverDir] === bestCandidate;
-      if (isOppositeReturn) {
-        // Swallow return swing completely & unlock stroke so next same-direction wave is instant
+      // Even after recovery clears, require a genuinely strong deliberate reverse wave for 2.4s
+      // so slow/late hand returns NEVER accidentally reverse the map!
+      const isLateReturn =
+        this.#lastWaveDir &&
+        OPPOSITE[this.#lastWaveDir] === bestCandidate &&
+        now - this.#lastWaveAt < 2400 &&
+        bestRawSpeed < 3.4;
+
+      if (isOppositeReturn || isLateReturn) {
         this.#inStrokeDir = null;
         this.#inStrokeHand = null;
         this.#quietSince = null;
@@ -189,6 +201,8 @@ class PoseWaveTracker {
         this.#inStrokeHand = bestSide;
         this.#recoverDir = bestCandidate;
         this.#recoverSince = now;
+        this.#lastWaveDir = bestCandidate;
+        this.#lastWaveAt = now;
         this.#quietSince = null;
         this.#cooldownUntil = now + 95;
         this.#hands[bestSide].history = [];
@@ -215,10 +229,12 @@ export class Camera {
   #reconnect = null;
   #closed = false;
   #mode = 'off';
+  #visionMode = 'pose'; // 'pose' (wave tracking) or 'hand-grab' (palm + 3s fist grab for RX divider)
   #generation = 0;
   #qrJob = null;
   #poseJob = null;
   #poseReady = false;
+  #handReady = false;
   #id = 0;
   #lastQr = -Infinity;
   #lastPose = -Infinity;
@@ -317,6 +333,17 @@ export class Camera {
     this.#poseTracker.reset();
   }
 
+  setVisionMode(visionMode) {
+    const next = visionMode === 'hand-grab' ? 'hand-grab' : 'pose';
+    if (next === this.#visionMode) return;
+    this.#visionMode = next;
+    this.#poseTracker.reset();
+    if (next === 'hand-grab') {
+      this.#getPoseWorker();
+      this.#poseWorker?.postMessage({ signal: 'init-hand' });
+    }
+  }
+
   prepareHands() {
     this.#getPoseWorker();
   }
@@ -347,6 +374,9 @@ export class Camera {
       this.#poseWorker.addEventListener('message', event => this.#receivePose(event.data));
       this.#poseWorker.addEventListener('error', event => this.#poseFailed(event.message));
       this.#poseWorker.postMessage({ signal: 'init' });
+      if (this.#visionMode === 'hand-grab') {
+        this.#poseWorker.postMessage({ signal: 'init-hand' });
+      }
     } catch (error) {
       this.onStatus('hands', 'error', String(error));
     }
@@ -364,6 +394,7 @@ export class Camera {
     this.#poseWorker = null;
     this.#poseJob = null;
     this.#poseReady = false;
+    this.#handReady = false;
     this.onStatus('hands', 'error', reason);
   }
 
@@ -387,8 +418,14 @@ export class Camera {
       this.onStatus('hands', 'ready');
       return;
     }
-    if (message.signal === 'pose-error') {
-      this.#poseReady = false;
+    if (message.signal === 'hand-ready') {
+      this.#handReady = true;
+      this.onStatus('hands', 'ready');
+      return;
+    }
+    if (message.signal === 'pose-error' || message.signal === 'hand-error') {
+      if (message.signal === 'pose-error') this.#poseReady = false;
+      if (message.signal === 'hand-error') this.#handReady = false;
       this.onStatus('hands', 'error', message.error);
       return;
     }
@@ -398,6 +435,10 @@ export class Camera {
     if (job.generation !== this.#generation) return;
     if (message.error) {
       this.#poseFailed(message.error);
+      return;
+    }
+    if (message.kind === 'hand') {
+      this.onSample({ kind: 'hand-grab', time: message.time, result: message.hands || [] });
       return;
     }
     const result = this.#poseTracker.update(message.poses, message.time);
@@ -434,19 +475,22 @@ export class Camera {
       this.#qrFailed('The QR worker stopped responding.');
     }
 
-    // 2. Dedicated PoseLandmarker Lite worker (~16fps on tiny 192x192 frame — ignores head turns & background crowds!)
-    if (this.#poseWorker && this.#poseReady && !this.#poseJob && !this.#cardTracking && now >= this.#blockedUntil) {
-      if (now - this.#lastPose >= 60) {
+    // 2. Dedicated Pose/Hand worker (~16fps) — runs PoseLandmarker for waves OR GestureRecognizer for RX fist-grab
+    const wantHand = this.#visionMode === 'hand-grab';
+    const workerReady = wantHand ? this.#handReady : this.#poseReady;
+    if (this.#poseWorker && workerReady && !this.#poseJob && !this.#cardTracking && now >= this.#blockedUntil) {
+      if (now - this.#lastPose >= 58) {
         const job = { id: ++this.#id, time: now, generation: this.#generation };
         this.#poseJob = job;
         this.#lastPose = now;
         try {
-          const bitmap = await createImageBitmap(this.#video, { resizeWidth: 192, resizeHeight: 192 });
+          const size = wantHand ? 256 : 192;
+          const bitmap = await createImageBitmap(this.#video, { resizeWidth: size, resizeHeight: size });
           if (this.#poseJob !== job || job.generation !== this.#generation || !this.#poseWorker) {
             bitmap.close();
             if (this.#poseJob === job) this.#poseJob = null;
           } else {
-            this.#poseWorker.postMessage({ ...job, frame: bitmap }, [bitmap]);
+            this.#poseWorker.postMessage({ ...job, kind: wantHand ? 'hand' : 'pose', frame: bitmap }, [bitmap]);
           }
         } catch (error) {
           if (this.#poseJob === job) this.#poseJob = null;

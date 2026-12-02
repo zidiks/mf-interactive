@@ -1,7 +1,59 @@
-import { AsciiBackground, drawAsciiWave } from './ascii-bg.js';
+import { AsciiBackground } from './ascii-bg.js';
 import { FortuneWheelView } from './fortune-wheel.js';
 import { MODULES } from './modules.js';
 import { PharmacyMapView } from './pharmacy-map.js';
+import { RxCompareView } from './rx-compare.js';
+
+// Clean editorial circular pulse wave matching the 3D globe map aesthetic (zero ASCII squares!)
+function drawSmoothPulseWave(ctx, cx, cy, radius, width, height, progress) {
+  ctx.clearRect(0, 0, width, height);
+  const fade = Math.max(0, 1 - Math.pow(progress, 2.2));
+  if (fade <= 0.01 || radius <= 1) return;
+
+  ctx.save();
+
+  // 1. Soft luminous corporate-blue atmospheric band right on the expanding circle edge
+  const bandInner = Math.max(0, radius - 58);
+  const bandOuter = radius + 64;
+  const glow = ctx.createRadialGradient(cx, cy, bandInner, cx, cy, bandOuter);
+  glow.addColorStop(0, 'rgba(0, 90, 161, 0)');
+  glow.addColorStop(0.45, `rgba(11, 132, 200, ${(0.18 * fade).toFixed(3)})`);
+  glow.addColorStop(0.55, `rgba(56, 163, 232, ${(0.24 * fade).toFixed(3)})`);
+  glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(cx, cy, bandOuter, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 2. Primary crisp circular wave ring
+  ctx.strokeStyle = `rgba(0, 90, 161, ${(0.62 * fade).toFixed(3)})`;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 3. Delicate outer concentric echo ring + circular micro-dots along the front (echoing the globe matrix!)
+  const outerR = radius + 24;
+  ctx.strokeStyle = `rgba(56, 163, 232, ${(0.32 * fade).toFixed(3)})`;
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const dotCount = Math.min(48, Math.max(12, Math.round(radius / 26)));
+  ctx.fillStyle = `rgba(0, 98, 174, ${(0.55 * fade).toFixed(3)})`;
+  ctx.beginPath();
+  for (let i = 0; i < dotCount; i++) {
+    const a = (i / dotCount) * Math.PI * 2 + progress * 0.4;
+    const dx = cx + Math.cos(a) * (radius + 12);
+    const dy = cy + Math.sin(a) * (radius + 12);
+    ctx.moveTo(dx + 2.4, dy);
+    ctx.arc(dx, dy, 2.4, 0, Math.PI * 2);
+  }
+  ctx.fill();
+
+  ctx.restore();
+}
 
 export const VIEW = { width: 1440, height: 900 };
 export const CAMERA_EDGES = ['top', 'right', 'bottom', 'left'];
@@ -87,6 +139,7 @@ export class Stage {
   #bg = null;
   #mapView = null;
   #fortuneView = null;
+  #rxView = null;
   #toastTimer = null;
   #onOpenTopic;
   #onExitTopic;
@@ -147,6 +200,10 @@ export class Stage {
     return this.#fortuneView;
   }
 
+  get rxView() {
+    return this.#rxView;
+  }
+
   setPoint(point) {
     this.point = point;
     const { x, y } = viewportCameraOrigin(point, this.width, this.height);
@@ -198,6 +255,10 @@ export class Stage {
       this.#fortuneView.destroy();
       this.#fortuneView = null;
     }
+    if (this.#rxView) {
+      this.#rxView.destroy();
+      this.#rxView = null;
+    }
     if (!topic) {
       this.#bg?.setDimmed(false);
       this.#bg?.start();
@@ -217,6 +278,10 @@ export class Stage {
     if (topic.interactive === 'fortune') {
       this.#fortuneView = new FortuneWheelView();
       return this.#fortuneView.element;
+    }
+    if (topic.interactive === 'rx') {
+      this.#rxView = new RxCompareView();
+      return this.#rxView.element;
     }
     return this.#buildInfoModuleScene(topic, step);
   }
@@ -296,20 +361,26 @@ export class Stage {
   }
 
   transition(topic, point, complete) {
+    this.finishTransition();
+    const outgoing = [...this.scenes.children];
     const incoming = this.#buildScene(topic, 0);
     const { x, y } = viewportCameraOrigin(point, this.width, this.height);
     const distance = Math.hypot(
       Math.max(Math.abs(x), Math.abs(this.width - x)),
       Math.max(Math.abs(y), Math.abs(this.height - y))
     );
-    const duration = 960;
+    const duration = 1150;
     const start = performance.now();
-    let previousDraw = -Infinity;
 
-    incoming.style.clipPath = 'circle(0px at ' + x + 'px ' + y + 'px)';
-    incoming.style.zIndex = '1';
+    // Ensure incoming sits strictly above outgoing and expands cleanly from camera point
+    for (const node of outgoing) {
+      node.style.zIndex = '0';
+      node.style.opacity = '1';
+    }
+    incoming.style.clipPath = `circle(0px at ${x}px ${y}px)`;
+    incoming.style.zIndex = '2';
     this.scenes.append(incoming);
-    this.canvas.hidden = true;
+    this.canvas.hidden = false;
 
     const finish = () => {
       if (!this.#animation) return;
@@ -317,6 +388,7 @@ export class Stage {
       this.#animation = null;
       incoming.style.removeProperty('clip-path');
       incoming.style.removeProperty('z-index');
+      this.context?.clearRect(0, 0, this.width, this.height);
       this.canvas.hidden = true;
       this.scenes.replaceChildren(incoming);
       complete();
@@ -324,18 +396,18 @@ export class Stage {
 
     const render = now => {
       const progress = Math.min(1, (now - start) / duration);
-      if (progress === 1) {
+      if (progress >= 1) {
         finish();
         return;
       }
-      const adjusted = 0.68 * progress + 0.32 * progress * progress * (3 - 2 * progress);
-      const radius = (distance + 110) * adjusted;
-      incoming.style.clipPath = 'circle(' + Math.max(0, radius - 10) + 'px at ' + x + 'px ' + y + 'px)';
-      if (now - previousDraw >= 28) {
-        drawAsciiWave(this.context, x, y, radius, this.width, this.height);
-        this.canvas.hidden = false;
-        previousDraw = now;
-      }
+      // Smooth cinematic easeInOutCubic wave: clearly visible sweep from camera point across the full viewport
+      const eased = progress < 0.5
+        ? 4 * progress * progress * progress
+        : 1 - Math.pow(-2 * progress + 2, 3) / 2;
+      const radius = (distance + 60) * eased;
+      incoming.style.clipPath = `circle(${radius.toFixed(1)}px at ${x}px ${y}px)`;
+
+      drawSmoothPulseWave(this.context, x, y, radius, this.width, this.height, progress);
       this.#animation.id = requestAnimationFrame(render);
     };
 
