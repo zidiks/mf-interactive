@@ -171,10 +171,17 @@ function openTopic(next) {
       ? 'hand-grab'
       : next.interactive === 'online'
         ? 'hybrid'
-        : 'pose'
+        : 'pose',
+    next.interactive === 'fortune' ? 'spin' : 'scroll'
   );
   camera.prepareHands();
-  stage.transition(topic, point, () => setMode('module'));
+  stage.transition(topic, point, () => {
+    setMode('module');
+    // Post-entry safety shield on Fortune Wheel so lowering the QR-card arm never triggers an accidental spin!
+    if (topic?.interactive === 'fortune') {
+      camera.deferHands(performance.now() + 1400);
+    }
+  });
 }
 
 function exitToIdle() {
@@ -304,7 +311,12 @@ function readSample({ kind, time, result }) {
       if (currentMode === 'module' && stage.mapView) {
         stage.mapView.stepDistrict(cmd === 'left' ? 1 : -1);
       } else if (currentMode === 'module' && stage.fortuneView) {
-        stage.fortuneView.spin(cmd === 'left' ? -1 : 1, speed);
+        const started = stage.fortuneView.spin(cmd === 'left' ? -1 : 1, speed);
+        if (started) {
+          // Pause pose tracking during the entire spin + 1.5s celebration window (saves 100% GPU + prevents accidental re-spin!)
+          camera.deferHands(time + stage.fortuneView.spinDuration + 1500);
+          camera.resetWaveTracker();
+        }
       } else if (currentMode === 'module' && stage.onlineView) {
         if (stage.onlineView.canAcceptWave(time)) {
           stage.onlineView.stepVertical(cmd === 'left' ? 1 : -1);
@@ -384,10 +396,76 @@ function renderCameraDebug(now) {
     debugCtx.fillText(status.camera === 'loading' ? 'КАМЕРА ЗАГРУЖАЕТСЯ…' : 'КАМЕРА НЕ ПОДКЛЮЧЕНА', w * 0.5, h * 0.5);
   }
 
-  // Draw active detection frame guide
+  // Draw active detection frame guide + live ROI zoom box & GPU/ms telemetry
   debugCtx.strokeStyle = 'rgba(56, 163, 232, 0.28)';
   debugCtx.lineWidth = 1;
   debugCtx.strokeRect(w * 0.14, h * 0.14, w * 0.72, h * 0.72);
+
+  const tel = camera.telemetry;
+  if (tel.activeRoi && camera.ready) {
+    const r = tel.activeRoi;
+    debugCtx.save();
+    debugCtx.setLineDash([4, 3]);
+    debugCtx.strokeStyle = 'rgba(34, 197, 94, 0.85)';
+    debugCtx.lineWidth = 1.4;
+    debugCtx.strokeRect(r.mirX * w, r.mirY * h, r.mirW * w, r.mirH * h);
+    debugCtx.restore();
+  }
+  if (tel.delegate && tel.fps > 0 && camera.ready) {
+    const badge = `${tel.delegate} ${tel.ms}ms · ${tel.fps}fps${tel.roiActive ? ' · ROI' : ''}`;
+    debugCtx.font = '500 9.5px "IBM Plex Mono", Consolas, monospace';
+    debugCtx.textAlign = 'right';
+    debugCtx.textBaseline = 'top';
+    debugCtx.fillStyle = 'rgba(15, 23, 42, 0.58)';
+    const bw = debugCtx.measureText(badge).width + 10;
+    debugCtx.fillRect(w - bw - 6, 5, bw, 15);
+    debugCtx.fillStyle = tel.delegate === 'GPU' ? '#7dd3fc' : '#fde68a';
+    debugCtx.fillText(badge, w - 11, 8);
+  }
+
+  // Draw upper-body pose skeleton in pose & hybrid ('online') modes
+  const pose = lastMotionState;
+  const person = pose?.person;
+  if (topic?.interactive !== 'rx' && person && camera.ready) {
+    const dim = topic?.interactive === 'online' ? 0.55 : 1;
+    const line = (a, b, color, lw = 2) => {
+      if (!a || !b || a.v < 0.35 || b.v < 0.35) return;
+      debugCtx.strokeStyle = color;
+      debugCtx.lineWidth = lw;
+      debugCtx.beginPath();
+      debugCtx.moveTo(a.x * w, a.y * h);
+      debugCtx.lineTo(b.x * w, b.y * h);
+      debugCtx.stroke();
+    };
+    const dot = (p, r, fill, stroke = null) => {
+      if (!p || p.v < 0.35) return;
+      debugCtx.fillStyle = fill;
+      debugCtx.beginPath();
+      debugCtx.arc(p.x * w, p.y * h, r, 0, Math.PI * 2);
+      debugCtx.fill();
+      if (stroke) {
+        debugCtx.strokeStyle = stroke;
+        debugCtx.lineWidth = 1.4;
+        debugCtx.stroke();
+      }
+    };
+
+    debugCtx.save();
+    debugCtx.globalAlpha = dim;
+    line(person.leftShoulder, person.rightShoulder, 'rgba(148, 163, 184, 0.7)', 1.8);
+    line(person.leftShoulder, person.leftElbow, 'rgba(56, 163, 232, 0.9)', 2);
+    line(person.leftElbow, person.leftWrist, 'rgba(56, 163, 232, 0.95)', 2.4);
+    line(person.rightShoulder, person.rightElbow, 'rgba(56, 163, 232, 0.9)', 2);
+    line(person.rightElbow, person.rightWrist, 'rgba(56, 163, 232, 0.95)', 2.4);
+    dot(person.nose, 3.2, 'rgba(148, 163, 184, 0.55)');
+    dot(person.leftShoulder, 3, '#94a3b8');
+    dot(person.rightShoulder, 3, '#94a3b8');
+    dot(person.leftElbow, 3, '#38a3e8');
+    dot(person.rightElbow, 3, '#38a3e8');
+    dot(person.leftWrist, pose.activeHand === 'left' ? 5.5 : 4.2, '#ffffff', '#0b84c8');
+    dot(person.rightWrist, pose.activeHand === 'right' ? 5.5 : 4.2, '#ffffff', '#0b84c8');
+    debugCtx.restore();
+  }
 
   // In RX or Online Pharmacy module: draw 21-point hand skeleton & gesture status in debug window
   if (topic?.interactive === 'rx' || topic?.interactive === 'online') {
@@ -455,51 +533,6 @@ function renderCameraDebug(now) {
               : `CAM · ${status.camera.toUpperCase()}`;
     if (debugMode.textContent !== label) debugMode.textContent = label;
     return;
-  }
-
-  // Draw upper-body pose skeleton (shoulders, elbows, wrists) in debug window — head is muted to show it's ignored!
-  const pose = lastMotionState;
-  const person = pose?.person;
-  if (person && camera.ready) {
-    const line = (a, b, color, lw = 2) => {
-      if (!a || !b || a.v < 0.35 || b.v < 0.35) return;
-      debugCtx.strokeStyle = color;
-      debugCtx.lineWidth = lw;
-      debugCtx.beginPath();
-      debugCtx.moveTo(a.x * w, a.y * h);
-      debugCtx.lineTo(b.x * w, b.y * h);
-      debugCtx.stroke();
-    };
-    const dot = (p, r, fill, stroke = null) => {
-      if (!p || p.v < 0.35) return;
-      debugCtx.fillStyle = fill;
-      debugCtx.beginPath();
-      debugCtx.arc(p.x * w, p.y * h, r, 0, Math.PI * 2);
-      debugCtx.fill();
-      if (stroke) {
-        debugCtx.strokeStyle = stroke;
-        debugCtx.lineWidth = 1.4;
-        debugCtx.stroke();
-      }
-    };
-
-    // Torso shoulder bar & arms
-    line(person.leftShoulder, person.rightShoulder, 'rgba(148, 163, 184, 0.7)', 1.8);
-    line(person.leftShoulder, person.leftElbow, 'rgba(56, 163, 232, 0.9)', 2);
-    line(person.leftElbow, person.leftWrist, 'rgba(56, 163, 232, 0.95)', 2.4);
-    line(person.rightShoulder, person.rightElbow, 'rgba(56, 163, 232, 0.9)', 2);
-    line(person.rightElbow, person.rightWrist, 'rgba(56, 163, 232, 0.95)', 2.4);
-
-    // Muted head dot (ignored for waves)
-    dot(person.nose, 3.2, 'rgba(148, 163, 184, 0.55)');
-    // Shoulders & elbows
-    dot(person.leftShoulder, 3, '#94a3b8');
-    dot(person.rightShoulder, 3, '#94a3b8');
-    dot(person.leftElbow, 3, '#38a3e8');
-    dot(person.rightElbow, 3, '#38a3e8');
-    // Tracked wrists (bright white + corporate blue ring)
-    dot(person.leftWrist, pose.activeHand === 'left' ? 5.5 : 4.2, '#ffffff', '#0b84c8');
-    dot(person.rightWrist, pose.activeHand === 'right' ? 5.5 : 4.2, '#ffffff', '#0b84c8');
   }
 
   // Update bottom debug status label

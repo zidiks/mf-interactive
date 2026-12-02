@@ -12,8 +12,6 @@ let handInitPromise = null;
 let filesetPromise = null;
 let lastPoseTime = -1;
 let lastHandTime = -1;
-let hybridFrameCount = 0;
-let lastHybridHands = [];
 
 async function getFileset() {
   filesetPromise ??= FilesetResolver.forVisionTasks(new URL('./wasm', self.location.href).href);
@@ -115,7 +113,7 @@ function summarizePoses(result) {
   });
 }
 
-async function runHand(frame, time) {
+async function runHand(frame, time, roi = null) {
   if (!handRecognizer) return [];
   const ts = Math.max(lastHandTime + 1, Math.floor(time));
   lastHandTime = ts;
@@ -133,6 +131,15 @@ async function runHand(frame, time) {
       raw = handRecognizer.recognizeForVideo(frame, retryTs);
     } else {
       throw gpuError;
+    }
+  }
+  // If inference ran on a zoomed hand-centered ROI crop, remap all 21 landmarks cleanly back to full-frame [0..1]
+  if (roi && raw?.landmarks?.length) {
+    for (const lmList of raw.landmarks) {
+      for (const pt of lmList) {
+        pt.x = roi.rx + pt.x * roi.rw;
+        pt.y = roi.ry + pt.y * roi.rh;
+      }
     }
   }
   return summarizeHands(raw);
@@ -171,26 +178,18 @@ self.addEventListener('message', async ({ data }) => {
     return;
   }
 
-  const { id, kind = 'pose', frame, time } = data;
+  const { id, kind = 'pose', frame, time, roi = null } = data;
+  const t0 = performance.now();
   try {
     if (kind === 'hand') {
-      const hands = await runHand(frame, time);
-      self.postMessage({ id, kind, time, hands });
-      return;
-    }
-    if (kind === 'hybrid') {
-      // Run PoseLandmarker EVERY frame (full ~16fps identical to interactive map!),
-      // and run GestureRecognizer every 2nd frame (~8fps — plenty for 0.65s static 👍/✊ holds, halves GPU load!)
-      const poses = await runPose(frame, time);
-      hybridFrameCount++;
-      if (hybridFrameCount % 2 === 1) {
-        lastHybridHands = await runHand(frame, time);
-      }
-      self.postMessage({ id, kind, time, poses, hands: lastHybridHands });
+      const hands = await runHand(frame, time, roi);
+      const ms = Math.round(performance.now() - t0);
+      self.postMessage({ id, kind, time, hands, roi, ms, delegate: handDelegate });
       return;
     }
     const poses = await runPose(frame, time);
-    self.postMessage({ id, kind: 'pose', time, poses });
+    const ms = Math.round(performance.now() - t0);
+    self.postMessage({ id, kind: 'pose', time, poses, ms, delegate: poseDelegate });
   } catch (error) {
     self.postMessage({ id, kind, time, error: String(error) });
   } finally {

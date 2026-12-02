@@ -180,6 +180,10 @@ export class FortuneWheelView {
     return this.#spinning;
   }
 
+  get spinDuration() {
+    return this.#spinDuration;
+  }
+
   destroy() {
     if (this.#raf !== null) {
       cancelAnimationFrame(this.#raf);

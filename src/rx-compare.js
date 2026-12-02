@@ -3,6 +3,7 @@
 // Gesture control: show palm in center -> hold closed fist for 3 seconds (fills circular ring on divider dot)
 // -> while fist stays closed, drag left/right to sweep the divider across the screen!
 
+import { OneEuroFilter } from './filters.js';
 import { RxCard3D } from './rx-card-3d.js';
 
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
@@ -41,8 +42,11 @@ export class RxCompareView {
   #split = 0.10;
   #targetSplit = 0.10;
   #prevSplit = 0.10;
+  #lastDrawnSplit = -1;
 
   // Hand grab FSM (palm in center -> 1.2s fist hold -> grabbed drag -> open palm release)
+  #handXFilter = new OneEuroFilter({ minCutoff: 1.5, beta: 5.0 });
+  #lastHandSampleAt = -Infinity;
   #palmPresent = false;
   #palmCentered = false;
   #fistStartAt = null;
@@ -54,6 +58,7 @@ export class RxCompareView {
   #wasOutOfFrame = false;
   #releaseSince = null;
   #holdProgress = 0;
+  #displayProgress = 0;
 
   // Pointer drag fallback for dev/testing
   #pointerDragging = false;
@@ -254,6 +259,7 @@ export class RxCompareView {
     this.#beamCanvas.width = Math.round(this.#width * this.#dpr);
     this.#beamCanvas.height = Math.round(this.#height * this.#dpr);
     this.#beamCtx.setTransform(this.#dpr, 0, 0, this.#dpr, 0, 0);
+    this.#syncLayout(true);
   }
 
   // Called by main.js on every MediaPipe hand-grab sample (~16fps)
@@ -265,6 +271,8 @@ export class RxCompareView {
       : null;
 
     if (!hand) {
+      this.#handXFilter.reset();
+      this.#lastHandSampleAt = -Infinity;
       this.#palmPresent = false;
       this.#palmCentered = this.#grabbed;
       if (this.#grabbed) {
@@ -287,12 +295,16 @@ export class RxCompareView {
       return this.grabState;
     }
 
+    const dt = this.#lastHandSampleAt > 0 ? Math.max(0.012, (now - this.#lastHandSampleAt) / 1000) : 0.033;
+    this.#lastHandSampleAt = now;
+    const smoothHandX = this.#handXFilter.filter(hand.x, dt);
+
     this.#palmPresent = true;
     const ext = hand.extendedCount ?? 4;
     const isFist = ((hand.fist ?? 0) >= 0.34 || ext <= 1) && (hand.open ?? 0) < 0.45;
     // Hysteresis while grabbed: only release when the user deliberately opens their palm!
     const isOpenRelease = (hand.open ?? 0) >= 0.46 || (ext >= 3 && (hand.fist ?? 0) < 0.30);
-    const inCenter = hand.x >= 0.18 && hand.x <= 0.82 && hand.y >= 0.12 && hand.y <= 0.88;
+    const inCenter = smoothHandX >= 0.18 && smoothHandX <= 0.82 && hand.y >= 0.12 && hand.y <= 0.88;
     this.#palmCentered = inCenter || this.#grabbed;
 
     if (this.#grabbed) {
@@ -302,11 +314,11 @@ export class RxCompareView {
         this.#lastFistSeenAt = now;
         // If fist re-entered the frame after going off-edge, re-anchor smoothly with zero jump!
         if (this.#wasOutOfFrame) {
-          this.#grabStartHandX = hand.x;
+          this.#grabStartHandX = smoothHandX;
           this.#grabStartSplit = this.#split;
           this.#wasOutOfFrame = false;
         }
-        const deltaX = (hand.x - this.#grabStartHandX) * 2.65;
+        const deltaX = (smoothHandX - this.#grabStartHandX) * 2.65;
         this.#targetSplit = clamp(this.#grabStartSplit + deltaX, 0.06, 0.94);
       } else {
         this.#releaseSince ??= now;
@@ -331,7 +343,7 @@ export class RxCompareView {
       this.#holdProgress = clamp((now - this.#fistStartAt) / FIST_HOLD_MS, 0, 1);
       if (this.#holdProgress >= 1) {
         this.#grabbed = true;
-        this.#grabStartHandX = hand.x;
+        this.#grabStartHandX = smoothHandX;
         this.#grabStartSplit = this.#split;
         this.#outOfFrameSince = null;
         this.#wasOutOfFrame = false;
@@ -363,7 +375,9 @@ export class RxCompareView {
     this.#ringFill.style.strokeDashoffset = (RING_CIRC * (1 - prog)).toFixed(2);
   }
 
-  #syncLayout() {
+  #syncLayout(force = false) {
+    if (!force && Math.abs(this.#split - this.#lastDrawnSplit) < 0.00008) return;
+    this.#lastDrawnSplit = this.#split;
     const pct = (this.#split * 100).toFixed(3) + '%';
     const invPct = ((1 - this.#split) * 100).toFixed(3) + '%';
     // Both layers stay full-viewport size; clip-path cleanly slices left vs. right at #split!
@@ -402,8 +416,16 @@ export class RxCompareView {
       this.#lastFrameAt = now;
 
       this.#prevSplit = this.#split;
-      this.#split = damp(this.#split, this.#targetSplit, this.#grabbed || this.#pointerDragging ? 14 : 9, dt);
+      this.#split = damp(this.#split, this.#targetSplit, this.#grabbed || this.#pointerDragging ? 15 : 9, dt);
       this.#syncLayout();
+
+      // Smooth 60fps progress arc interpolation while holding fist
+      const targetProg = this.#grabbed ? 1 : this.#holdProgress;
+      if (Math.abs(targetProg - this.#displayProgress) > 0.002) {
+        this.#displayProgress = damp(this.#displayProgress, targetProg, 18, dt);
+        this.#ringFill.style.strokeDashoffset = (RING_CIRC * (1 - this.#displayProgress)).toFixed(2);
+      }
+
       this.#renderBeam(dt);
     };
     this.#raf = requestAnimationFrame(tick);

@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { PoseWaveTracker } from '../src/camera.js';
+import { OneEuroFilter } from '../src/filters.js';
 import { GestureEngine, SwipeTracker, summarizeHands } from '../src/gestures.js';
 import { CardReader, moduleForCode } from '../src/modules.js';
 import { qrPose } from '../src/feedback.js';
@@ -180,4 +182,107 @@ test('pharmacy snapshot contains all 235 active pharmacies without schedules', (
     assert.equal('schedules' in p, false);
     assert.equal('special_schedules' in p, false);
   }
+});
+
+function makePose({ shCx = 0.5, shCy = 0.55, span = 0.25, wx = 0.5, wy = 0.50, wv = 0.9 } = {}) {
+  return [{
+    shoulderSpan: span,
+    leftShoulder: { x: shCx - span * 0.5, y: shCy, v: 0.95 },
+    rightShoulder: { x: shCx + span * 0.5, y: shCy, v: 0.95 },
+    leftWrist: null,
+    rightWrist: { x: wx, y: wy, v: wv },
+    leftIndex: null,
+    rightIndex: null,
+  }];
+}
+
+test('OneEuroFilter dampens stationary jitter while tracking fast ramps tightly', () => {
+  const f = new OneEuroFilter({ minCutoff: 1.2, beta: 4.5 });
+  const a = f.filter(0.50, 0.033);
+  const b = f.filter(0.52, 0.033);
+  // Small jitter is heavily smoothed
+  assert.ok(b - a < 0.01);
+  // Fast deliberate ramp catches up quickly
+  let v = b;
+  for (let i = 1; i <= 5; i++) v = f.filter(0.52 + i * 0.08, 0.033);
+  assert.ok(v > 0.84);
+});
+
+test('PoseWaveTracker spin profile rejects low waist motion and walking passersby, fires on deliberate raised wave', () => {
+  const tracker = new PoseWaveTracker();
+  // Warm up presence (>= 280ms)
+  for (let t = 0; t <= 320; t += 40) {
+    assert.equal(tracker.update(makePose({ wx: 0.38, wy: 0.78 }), t, { profile: 'spin' }).command, null);
+  }
+  // 1. Fast movement down at waist height (wy = 0.78 -> relY = +0.92 > 0.32) must be rejected
+  for (let i = 1; i <= 4; i++) {
+    const r = tracker.update(makePose({ wx: 0.38 + i * 0.08, wy: 0.78 }), 320 + i * 35, { profile: 'spin' });
+    assert.equal(r.command, null);
+  }
+  // 2. Walking passerby shifting torso rapidly while swinging raised arm must be rejected
+  const walkTracker = new PoseWaveTracker();
+  for (let t = 0; t <= 320; t += 40) {
+    walkTracker.update(makePose({ shCx: 0.25, wx: 0.20, wy: 0.52 }), t, { profile: 'spin' });
+  }
+  for (let i = 1; i <= 5; i++) {
+    const r = walkTracker.update(
+      makePose({ shCx: 0.25 + i * 0.04, wx: 0.20 + i * 0.09, wy: 0.52 }),
+      320 + i * 35,
+      { profile: 'spin' }
+    );
+    assert.equal(r.command, null);
+  }
+  // 3. Deliberate raised horizontal sweep at chest height fires cleanly
+  let fired = null;
+  for (let t = 600; t <= 720; t += 40) {
+    tracker.update(makePose({ wx: 0.34, wy: 0.52 }), t, { profile: 'spin' });
+  }
+  for (let i = 1; i <= 5; i++) {
+    const r = tracker.update(makePose({ wx: 0.34 + i * 0.075, wy: 0.52 }), 720 + i * 35, { profile: 'spin' });
+    if (r.command) fired = r.command;
+  }
+  assert.equal(fired, 'right');
+});
+
+test('PoseWaveTracker geometric return guard blocks return swing and re-arms after brief pause', () => {
+  const tracker = new PoseWaveTracker();
+  for (let t = 0; t <= 160; t += 40) {
+    tracker.update(makePose({ wx: 0.36, wy: 0.52 }), t, { profile: 'scroll' });
+  }
+  // Wave right (0.36 -> 0.60)
+  let first = null;
+  for (let i = 1; i <= 4; i++) {
+    const r = tracker.update(makePose({ wx: 0.36 + i * 0.06, wy: 0.52 }), 160 + i * 35, { profile: 'scroll' });
+    if (r.command) first = r.command;
+  }
+  assert.equal(first, 'right');
+
+  // Immediate return swing back toward startX (0.60 -> 0.36) must be suppressed
+  for (let i = 1; i <= 4; i++) {
+    const r = tracker.update(makePose({ wx: 0.60 - i * 0.06, wy: 0.52 }), 340 + i * 35, { profile: 'scroll' });
+    assert.equal(r.command, null);
+  }
+
+  // Separate check: pausing briefly (320ms) at peak position re-arms opposite wave cleanly (no 2.4s dead lockout!)
+  const rearmTracker = new PoseWaveTracker();
+  for (let t = 0; t <= 160; t += 40) {
+    rearmTracker.update(makePose({ wx: 0.36, wy: 0.52 }), t, { profile: 'scroll' });
+  }
+  let rightFired = null;
+  for (let i = 1; i <= 4; i++) {
+    const r = rearmTracker.update(makePose({ wx: 0.36 + i * 0.06, wy: 0.52 }), 160 + i * 35, { profile: 'scroll' });
+    if (r.command) rightFired = r.command;
+  }
+  assert.equal(rightFired, 'right');
+
+  // Hold still at 0.60 for ~360ms -> return guard clears
+  for (let t = 340; t <= 700; t += 40) {
+    assert.equal(rearmTracker.update(makePose({ wx: 0.60, wy: 0.52 }), t, { profile: 'scroll' }).command, null);
+  }
+  let reverse = null;
+  for (let i = 1; i <= 4; i++) {
+    const r = rearmTracker.update(makePose({ wx: 0.60 - i * 0.065, wy: 0.52 }), 700 + i * 35, { profile: 'scroll' });
+    if (r.command) reverse = r.command;
+  }
+  assert.equal(reverse, 'left');
 });
