@@ -8,36 +8,36 @@ const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const WAVE_PROFILES = {
   // Responsive scrolling (Interactive Map & Online Pharmacy)
   scroll: {
-    minVis: 0.42,
-    maxRelY: 0.68,
+    minVis: 0.36,
+    maxRelY: 0.78,
     minPresenceMs: 120,
     maxTorsoVx: 0.78,
     minSamples: 3,
     minSameDirSteps: 2,
     minDt: 0.055,
-    historyMs: 260,
-    minAbsX: 0.46,
-    minSpeedX: 1.95,
-    axisRatio: 1.45,
-    minStraight: 0.76,
-    minMonotonic: 0.72,
+    historyMs: 320,
+    minAbsX: 0.40,
+    minSpeedX: 1.55,
+    axisRatio: 1.35,
+    minStraight: 0.74,
+    minMonotonic: 0.70,
     cooldownMs: 110,
   },
   // High-intent spin (Wheel of Fortune — irreversible 8-10s spin, zero false triggers!)
   spin: {
-    minVis: 0.56,
-    maxRelY: 0.32,
+    minVis: 0.42,
+    maxRelY: 0.62,
     minPresenceMs: 280,
-    maxTorsoVx: 0.42,
+    maxTorsoVx: 0.52,
     minSamples: 4,
     minSameDirSteps: 3,
     minDt: 0.085,
-    historyMs: 300,
-    minAbsX: 0.66,
-    minSpeedX: 2.40,
-    axisRatio: 1.80,
-    minStraight: 0.82,
-    minMonotonic: 0.80,
+    historyMs: 360,
+    minAbsX: 0.50,
+    minSpeedX: 1.75,
+    axisRatio: 1.45,
+    minStraight: 0.76,
+    minMonotonic: 0.75,
     cooldownMs: 240,
   },
 };
@@ -59,6 +59,8 @@ export class PoseWaveTracker {
   #torsoSpan = new OneEuroFilter({ minCutoff: 0.7, beta: 0.8 });
   #lastTorsoX = null;
   #lastTorsoAt = -Infinity;
+  #lastPoseAt = -Infinity;
+  #avgFrameMs = null;
   #personSince = null;
 
   // Active stroke lock + geometric return-swing corridor guard
@@ -87,6 +89,8 @@ export class PoseWaveTracker {
     this.#torsoSpan.reset();
     this.#lastTorsoX = null;
     this.#lastTorsoAt = -Infinity;
+    this.#lastPoseAt = -Infinity;
+    this.#avgFrameMs = null;
     this.#personSince = null;
     this.#inStrokeDir = null;
     this.#inStrokeHand = null;
@@ -109,9 +113,37 @@ export class PoseWaveTracker {
   update(poses, now, { profile = 'scroll' } = {}) {
     const cfg = WAVE_PROFILES[profile] || WAVE_PROFILES.scroll;
 
-    // 1. Pick the closest foreground person (largest shoulder span >= 0.13)
+    // Track live pose frame interval so wave windows & sample counts adapt seamlessly from 5fps to 30fps!
+    if (this.#lastPoseAt > 0) {
+      const rawFrameMs = now - this.#lastPoseAt;
+      if (rawFrameMs >= 15 && rawFrameMs <= 350) {
+        this.#avgFrameMs = this.#avgFrameMs === null
+          ? rawFrameMs
+          : this.#avgFrameMs * 0.75 + rawFrameMs * 0.25;
+      }
+    }
+    this.#lastPoseAt = now;
+    const frameMs = this.#avgFrameMs ?? 40;
+    const isVeryLowFps = frameMs >= 115; // < ~8.7 fps (e.g. 6-8fps under heavy GPU load on big TV)
+    const isLowFps = frameMs >= 80;      // < 12.5 fps
+    const minSamples = isVeryLowFps
+      ? 2
+      : isLowFps
+        ? Math.min(cfg.minSamples, 3)
+        : cfg.minSamples;
+    const minSameDirSteps = isVeryLowFps
+      ? 1
+      : isLowFps
+        ? Math.min(cfg.minSameDirSteps, 2)
+        : cfg.minSameDirSteps;
+    const historyMs = Math.max(cfg.historyMs, Math.min(760, Math.round(frameMs * 3.8)));
+    const missingGraceMs = Math.max(180, Math.round(frameMs * 2.2));
+    const maxStepDt = Math.max(0.28, (frameMs * 2.4) / 1000);
+    const maxTorsoDt = Math.max(0.35, (frameMs * 2.5) / 1000);
+
+    // 1. Pick the closest foreground person (largest shoulder span >= 0.10 for larger stand distances)
     const foreground = (poses || [])
-      .filter(p => p.shoulderSpan >= 0.13 && p.leftShoulder && p.rightShoulder)
+      .filter(p => p.shoulderSpan >= 0.10 && p.leftShoulder && p.rightShoulder)
       .sort((a, b) => b.shoulderSpan - a.shoulderSpan);
 
     const person = foreground[0] || null;
@@ -136,14 +168,14 @@ export class PoseWaveTracker {
     this.#personSince ??= now;
     const rawCx = (person.leftShoulder.x + person.rightShoulder.x) * 0.5;
     const rawCy = (person.leftShoulder.y + person.rightShoulder.y) * 0.5;
-    const rawSpan = Math.max(0.14, person.shoulderSpan);
+    const rawSpan = Math.max(0.11, person.shoulderSpan);
 
     const torsoDt = this.#lastTorsoAt > 0 ? Math.max(0.012, (now - this.#lastTorsoAt) / 1000) : 0.033;
     const shCx = this.#torsoX.filter(rawCx, torsoDt);
     const shCy = this.#torsoY.filter(rawCy, torsoDt);
-    const span = Math.max(0.14, this.#torsoSpan.filter(rawSpan, torsoDt));
+    const span = Math.max(0.11, this.#torsoSpan.filter(rawSpan, torsoDt));
 
-    const torsoVx = this.#lastTorsoX !== null && torsoDt < 0.35
+    const torsoVx = this.#lastTorsoX !== null && torsoDt < maxTorsoDt
       ? Math.abs(shCx - this.#lastTorsoX) / torsoDt
       : 0;
     this.#lastTorsoX = shCx;
@@ -171,7 +203,7 @@ export class PoseWaveTracker {
       const track = this.#hands[side];
 
       if (!pt) {
-        if (now - track.lastAt > 140) {
+        if (now - track.lastAt > missingGraceMs) {
           track.history = [];
           track.filter.reset();
         }
@@ -189,8 +221,8 @@ export class PoseWaveTracker {
       // Torso-relative normalized coordinates (immune to head turns & mild sway)
       const relX = (smoothPt.x - shCx) / span;
       const relY = (smoothPt.y - shCy) / span;
-      const stepDx = track.lastAt > 0 && dtFrame < 0.25 ? relX - track.lastX : 0;
-      const stepDy = track.lastAt > 0 && dtFrame < 0.25 ? relY - track.lastY : 0;
+      const stepDx = track.lastAt > 0 && dtFrame < maxStepDt ? relX - track.lastX : 0;
+      const stepDy = track.lastAt > 0 && dtFrame < maxStepDt ? relY - track.lastY : 0;
       const stepDist = Math.hypot(stepDx, stepDy);
       const stepSpeed = stepDist / dtFrame;
       const instVx = stepDx / dtFrame;
@@ -203,7 +235,7 @@ export class PoseWaveTracker {
 
       // Track whether this hand is raised in the active gesture zone and steady (for Pose-Gated ROI Hand Recognition!)
       const inRaisedHandZone =
-        relY <= 0.48 &&
+        relY <= 0.56 &&
         smoothPt.y > 0.05 && smoothPt.y < 0.92 &&
         smoothPt.x > 0.05 && smoothPt.x < 0.95;
       if (inRaisedHandZone && stepSpeed < 1.15) {
@@ -245,15 +277,15 @@ export class PoseWaveTracker {
       }
 
       track.history.push({ x: relX, y: relY, t: now });
-      while (track.history.length > 0 && now - track.history[0].t > cfg.historyMs) {
+      while (track.history.length > 0 && now - track.history[0].t > historyMs) {
         track.history.shift();
       }
 
-      if (personStable && visitorStationary && track.history.length >= cfg.minSamples) {
+      if (personStable && visitorStationary && track.history.length >= minSamples) {
         // Scan clean suffixes [startIdx .. last] so a natural wind-up before the wave
         // never pollutes dx, straightness, or monotonicity!
         const lastIdx = track.history.length - 1;
-        const maxStart = track.history.length - cfg.minSamples;
+        const maxStart = track.history.length - minSamples;
         for (let startIdx = 0; startIdx <= maxStart; startIdx++) {
           const oldest = track.history[startIdx];
           const dt = (now - oldest.t) / 1000;
@@ -286,9 +318,11 @@ export class PoseWaveTracker {
           const netDist = Math.hypot(dx, dy);
           const straightness = pathLen > 0.001 ? netDist / pathLen : 0;
           const monotonic = totalSteps > 0 ? sameDirSteps / totalSteps : 0;
+          const singleStepOk = sameDirSteps > 1 || absX >= cfg.minAbsX * 1.15;
 
           if (
-            sameDirSteps >= cfg.minSameDirSteps &&
+            sameDirSteps >= minSameDirSteps &&
+            singleStepOk &&
             straightness >= cfg.minStraight &&
             monotonic >= cfg.minMonotonic &&
             speedX > bestRawSpeed

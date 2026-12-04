@@ -286,3 +286,53 @@ test('PoseWaveTracker geometric return guard blocks return swing and re-arms aft
   }
   assert.equal(reverse, 'left');
 });
+
+test('PoseWaveTracker adapts to low FPS (~7fps / 155ms) and greater stand distance for both scroll and spin', () => {
+  // 1. Scroll profile (Pharmacy Map) at ~6.5fps (155ms/frame) and smaller shoulder span (0.18)
+  const scrollTracker = new PoseWaveTracker();
+  for (let i = 0; i < 3; i++) {
+    assert.equal(
+      scrollTracker.update(makePose({ shCy: 0.55, span: 0.18, wx: 0.42, wy: 0.63 }), i * 155, { profile: 'scroll' }).command,
+      null
+    );
+  }
+  let scrollCmd = null;
+  const scrollWave = [0.48, 0.55];
+  for (let i = 0; i < scrollWave.length; i++) {
+    const r = scrollTracker.update(
+      makePose({ shCy: 0.55, span: 0.18, wx: scrollWave[i], wy: 0.63 }),
+      465 + i * 155,
+      { profile: 'scroll' }
+    );
+    if (r.command) scrollCmd = r.command;
+  }
+  assert.equal(scrollCmd, 'right');
+
+  // 2. Spin profile (Fortune Wheel) at ~6.5fps (155ms/frame) and greater distance (span 0.16, chest height relY ~0.44)
+  const spinTracker = new PoseWaveTracker();
+  for (let i = 0; i < 3; i++) {
+    assert.equal(
+      spinTracker.update(makePose({ shCy: 0.55, span: 0.16, wx: 0.42, wy: 0.62 }), i * 155, { profile: 'spin' }).command,
+      null
+    );
+  }
+  let spinCmd = null;
+  const spinWave = [0.49, 0.56];
+  for (let i = 0; i < spinWave.length; i++) {
+    const r = spinTracker.update(
+      makePose({ shCy: 0.55, span: 0.16, wx: spinWave[i], wy: 0.62 }),
+      465 + i * 155,
+      { profile: 'spin' }
+    );
+    if (r.command) spinCmd = r.command;
+  }
+  assert.equal(spinCmd, 'right');
+
+  // Immediate return swing at low FPS must still be blocked
+  const ret = spinTracker.update(
+    makePose({ shCy: 0.55, span: 0.16, wx: 0.43, wy: 0.62 }),
+    465 + 2 * 155,
+    { profile: 'spin' }
+  );
+  assert.equal(ret.command, null);
+});
