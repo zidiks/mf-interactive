@@ -38,9 +38,11 @@ const modules = {
 };
 
 export const HOME_MODULE = { id: 'home', name: 'Главный экран' };
+export const FORTUNE_SUPER_MODULE = { ...modules.fortune, superFirst: true };
 export const MODULES = Object.values(modules);
 const byCode = new Map([
   ...MODULES.map(module => ['MF:1:' + module.id.toUpperCase(), module]),
+  ['MF:1:FORTUNE:SUPER', FORTUNE_SUPER_MODULE],
   ['MF:1:HOME', HOME_MODULE],
 ]);
 const HOLD_MS = 500;

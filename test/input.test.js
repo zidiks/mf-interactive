@@ -35,6 +35,10 @@ test('a clear QR opens a known module once and re-arms when the card is removed'
   assert.equal(reader.read('MF:1:REGIONS', 2350), null);
   assert.equal(reader.read('MF:1:REGIONS', 2550)?.id, 'regions');
   assert.equal(moduleForCode('MF:1:RX')?.id, 'rx');
+  assert.equal(moduleForCode('MF:1:FORTUNE')?.id, 'fortune');
+  assert.equal(Boolean(moduleForCode('MF:1:FORTUNE')?.superFirst), false);
+  assert.equal(moduleForCode('MF:1:FORTUNE:SUPER')?.id, 'fortune');
+  assert.equal(moduleForCode('MF:1:FORTUNE:SUPER')?.superFirst, true);
   assert.equal(moduleForCode('MF:1:LOGISTICS'), undefined);
 });
 

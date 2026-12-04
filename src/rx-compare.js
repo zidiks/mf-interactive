@@ -5,6 +5,7 @@
 
 import { OneEuroFilter } from './filters.js';
 import { RxCard3D } from './rx-card-3d.js';
+import { RxPaper3D } from './rx-paper-3d.js';
 
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -33,6 +34,7 @@ export class RxCompareView {
   #handle;
   #ringFill;
   #card3d = null;
+  #paper3d = null;
 
   #width = 1440;
   #height = 900;
@@ -97,6 +99,8 @@ export class RxCompareView {
     }
     this.#card3d?.destroy();
     this.#card3d = null;
+    this.#paper3d?.destroy();
+    this.#paper3d = null;
     this.#resizeObserver?.disconnect();
   }
 
@@ -118,33 +122,15 @@ export class RxCompareView {
           </ul>
         </div>
         <div class="rx-stage-art">
-          <div class="paper-sheet">
-            <div class="paper-sheet-head">
-              <span class="paper-ministry">МИНИСТЕРСТВО ЗДРАВООХРАНЕНИЯ</span>
-              <span class="paper-form mono">ФОРМА № 1</span>
-            </div>
-            <div class="paper-title">РЕЦЕПТ ВРАЧА</div>
-            <div class="paper-fields">
-              <div class="paper-row"><span>Пациент:</span><span class="paper-hand">Иванов А. П.</span></div>
-              <div class="paper-row"><span>Дата:</span><span class="paper-hand">12.04.2019</span></div>
-            </div>
-            <div class="paper-rx-block">
-              <span class="paper-rp">Rp.:</span>
-              <svg class="paper-scribble" viewBox="0 0 260 88" aria-hidden="true">
-                <path d="M8 22 C 28 8, 42 32, 62 18 C 80 6, 94 28, 118 16 C 142 6, 156 26, 184 14 C 204 8, 224 22, 248 16" />
-                <path d="M12 48 C 36 36, 54 58, 78 44 C 98 34, 118 54, 146 42 C 166 34, 186 52, 214 44" />
-                <path d="M16 74 C 42 62, 68 82, 98 68 C 122 58, 148 76, 178 66" />
-              </svg>
-            </div>
-            <div class="paper-stamp" aria-hidden="true">
-              <span>ДЛЯ</span>
-              <span>РЕЦЕПТОВ</span>
-            </div>
-            <div class="paper-sign">Подпись и печать врача ________________</div>
-          </div>
+          <div class="rx-paper-3d-stage"></div>
         </div>
       </div>
     `;
+
+    const paperMount = this.#leftLayer.querySelector('.rx-paper-3d-stage');
+    if (paperMount) {
+      this.#paper3d = new RxPaper3D(paperMount, './assets/art/rx-paper.jpg');
+    }
 
     // RIGHT FULL-SCREEN LAYER — Modern electronic prescription concept (no "После" label!)
     this.#rightLayer = el('section', 'rx-layer rx-layer-digital');

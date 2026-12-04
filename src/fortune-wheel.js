@@ -149,6 +149,7 @@ export class FortuneWheelView {
   #winningSectorIndex = -1;
   #winAt = -Infinity;
   #lockedUntil = 0;
+  #superFirstPending = false;
 
   // Pointer peg-tick deflection & marquee bulb runner
   #lastSectorIdx = 0;
@@ -166,10 +167,15 @@ export class FortuneWheelView {
   #lastFrameAt = 0;
   #resizeObserver = null;
 
-  constructor() {
+  constructor({ superFirst = false } = {}) {
+    this.#superFirstPending = Boolean(superFirst);
     this.#root = this.#buildDOM();
     this.#resize();
     this.#startLoop();
+  }
+
+  get superFirstPending() {
+    return this.#superFirstPending;
   }
 
   get element() {
@@ -232,19 +238,32 @@ export class FortuneWheelView {
     // Dampen wave-speed sensitivity ~2.5x so the wheel feels weighty and physical, not twitchy
     const strength = clamp(speed * 0.4, 0.08, 1.0);
 
-    // Weighted drop roll: Конфеты 40%, Ручка 35%, Блокнот 15%, Записная книжка 10%, Суперприз 0%
-    const winningPrize = pickWeightedPrize();
-    const candidates = [];
-    for (let i = 0; i < SECTOR_COUNT; i++) {
-      if (SECTORS[i].id === winningPrize.id) candidates.push(i);
-    }
+    // First spin after launching via MF:1:FORTUNE:SUPER is guaranteed Суперприз; all subsequent spins use normal weights.
+    let winningPrize;
+    let winningIndex;
+    if (this.#superFirstPending) {
+      this.#superFirstPending = false;
+      winningPrize = PRIZES.super;
+      const superIndices = [];
+      for (let i = 0; i < SECTOR_COUNT; i++) {
+        if (SECTORS[i].id === 'super') superIndices.push(i);
+      }
+      winningIndex = superIndices[Math.floor(randomUniform() * superIndices.length)];
+    } else {
+      // Weighted drop roll: Конфеты 40%, Ручка 35%, Блокнот 15%, Записная книжка 10%, Суперприз 0%
+      winningPrize = pickWeightedPrize();
+      const candidates = [];
+      for (let i = 0; i < SECTOR_COUNT; i++) {
+        if (SECTORS[i].id === winningPrize.id) candidates.push(i);
+      }
 
-    // Strictly 50% near-miss (adjacent to Суперприз) / 50% away from Суперприз
-    const nearSuperCandidates = candidates.filter(i => adjacentSuperSide(i) !== 0);
-    const farFromSuperCandidates = candidates.filter(i => adjacentSuperSide(i) === 0);
-    const useNearMiss = nearSuperCandidates.length > 0 && (farFromSuperCandidates.length === 0 || randomUniform() < 0.50);
-    const pool = useNearMiss ? nearSuperCandidates : farFromSuperCandidates;
-    const winningIndex = pool[Math.floor(randomUniform() * pool.length)];
+      // Strictly 50% near-miss (adjacent to Суперприз) / 50% away from Суперприз
+      const nearSuperCandidates = candidates.filter(i => adjacentSuperSide(i) !== 0);
+      const farFromSuperCandidates = candidates.filter(i => adjacentSuperSide(i) === 0);
+      const useNearMiss = nearSuperCandidates.length > 0 && (farFromSuperCandidates.length === 0 || randomUniform() < 0.50);
+      const pool = useNearMiss ? nearSuperCandidates : farFromSuperCandidates;
+      winningIndex = pool[Math.floor(randomUniform() * pool.length)];
+    }
 
     // Uniformly random landing spot anywhere inside the winning sector (keeping an 8% margin from the border pegs)
     const jitter = (randomUniform() - 0.5) * SECTOR_ANGLE * 0.84;

@@ -288,7 +288,7 @@ export class Stage {
       return this.#mapView.element;
     }
     if (topic.interactive === 'fortune') {
-      this.#fortuneView = new FortuneWheelView();
+      this.#fortuneView = new FortuneWheelView({ superFirst: Boolean(topic.superFirst) });
       return this.#fortuneView.element;
     }
     if (topic.interactive === 'rx') {

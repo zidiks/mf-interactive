@@ -713,6 +713,32 @@ ul { padding: 0; list-style: none; }
   place-items: center;
 }
 
+/* Archival 3D Crumpled Paper Prescription (Left Layer) */
+.rx-paper-3d-stage {
+  position: relative;
+  width: min(460px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.rx-paper-gl-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+  filter: drop-shadow(0 26px 40px rgba(48, 41, 32, 0.22));
+}
+
+.rx-paper-fallback {
+  display: block;
+  width: 82%;
+  border-radius: 4px;
+  box-shadow: 0 22px 46px rgba(62, 54, 42, 0.18);
+  transform: rotate(-1.6deg);
+}
+
 /* Archival Paper Prescription Card (Left Layer) */
 .paper-sheet {
   position: relative;

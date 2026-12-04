@@ -256,7 +256,13 @@ function readSample({ kind, time, result }) {
       const recognized = moduleForCode(result.code);
       const accepted = card.read(result.code, time);
       const isHomeQr = recognized?.id === 'home';
-      const actionable = Boolean(recognized && (isHomeQr ? Boolean(topic) : recognized.id !== topic?.id));
+      const actionable = Boolean(
+        recognized && (
+          isHomeQr
+            ? Boolean(topic)
+            : (recognized.id !== topic?.id || (Boolean(recognized.superFirst) && !stage.fortuneView?.superFirstPending))
+        )
+      );
       camera.setCardTracking(actionable);
       stage.setCard(actionable ? result.pose : null, actionable ? card.progress : 0);
       if (recognized) camera.deferHands(time + 550);
