@@ -18,6 +18,8 @@ attribute float aPart;
 uniform mat4 uProj;
 uniform mat4 uModel;
 uniform mat3 uNormalMat;
+uniform float uTime;
+uniform vec2 uFlex;
 
 varying vec3 vWorldPos;
 varying vec3 vWorldNormal;
@@ -26,9 +28,37 @@ varying float vAo;
 varying float vPart;
 
 void main() {
-  vec4 wp = uModel * vec4(aPos, 1.0);
+  // Subtle real-paper flexing in motion: outer edges & corners lag behind sway like flexible paper in air
+  float cx = aUv.x - 0.5;
+  float cy = aUv.y - 0.5;
+  float edgeX = cx * cx * 4.0; // 0 at center, 1 at left/right edges
+  float edgeY = cy * cy * 4.0; // 0 at center, 1 at top/bottom edges
+  float cornerWeight = clamp((edgeX + edgeY) * 0.55, 0.0, 1.0);
+
+  // Air-drag bend along horizontal & vertical sway + gentle corner breathing flutter + soft middle-fold hinge
+  float wave = sin(uTime * 1.35 + aUv.x * 2.6 + aUv.y * 2.1);
+  float bendZ =
+    uFlex.x * cx * edgeX * 0.095 +
+    uFlex.y * cy * edgeY * 0.075 +
+    sin(uTime * 0.95) * abs(cy) * 0.032 +
+    wave * cornerWeight * 0.022;
+
+  // Analytical partial derivatives of bendZ for live shifting paper normals
+  float dBendDx =
+    uFlex.x * (3.0 * cx * cx * 4.0) * 0.095 +
+    (cos(uTime * 1.35 + aUv.x * 2.6 + aUv.y * 2.1) * 2.6 * cornerWeight + wave * cx * 4.4) * 0.022;
+  float dBendDy =
+    -(uFlex.y * (3.0 * cy * cy * 4.0) * 0.075 +
+    sin(uTime * 0.95) * sign(cy) * 0.032 +
+    (cos(uTime * 1.35 + aUv.x * 2.6 + aUv.y * 2.1) * 2.1 * cornerWeight + wave * cy * 4.4) * 0.022);
+
+  vec3 pos = aPos + vec3(0.0, 0.0, bendZ);
+  float sideSign = aPart >= 0.5 ? -1.0 : 1.0;
+  vec3 flexedNormal = normalize(aNormal + vec3(-dBendDx, -dBendDy, 0.0) * sideSign * 0.55);
+
+  vec4 wp = uModel * vec4(pos, 1.0);
   vWorldPos = wp.xyz;
-  vWorldNormal = normalize(uNormalMat * aNormal);
+  vWorldNormal = normalize(uNormalMat * flexedNormal);
   vUv = aUv;
   vAo = aAo;
   vPart = aPart;
@@ -58,29 +88,34 @@ void main() {
   // Back of paper sheet (warm archival off-white)
   if (vPart >= 0.5) {
     float ndl = max(dot(N, L), 0.0);
-    vec3 backCol = vec3(0.84, 0.82, 0.77) * (0.68 + 0.34 * ndl) * vAo;
+    vec3 backCol = vec3(0.95, 0.91, 0.83) * (0.74 + 0.32 * ndl) * vAo;
     gl_FragColor = vec4(clamp(backCol, 0.0, 1.0), 1.0);
     return;
   }
 
   vec3 albedo = texture2D(uAlbedo, vUv).rgb;
+  // Gentle warm archival paper lift & exposure boost while keeping ink crisp
+  albedo = pow(albedo, vec3(0.93)) * vec3(1.06, 1.025, 0.955);
 
-  // Matte paper diffuse: key light with soft wrap + gentle cool/warm fill
+  // Matte paper diffuse: warm key light with soft wrap + warm ambient fill
   float ndlRaw = dot(N, L);
-  float wrapDiffuse = clamp((ndlRaw + 0.28) / 1.28, 0.0, 1.0);
+  float wrapDiffuse = clamp((ndlRaw + 0.34) / 1.34, 0.0, 1.0);
   float fillDiffuse = max(dot(N, Lfill), 0.0);
 
-  // Subtle grazing paper fiber sheen (very soft, non-glossy)
-  float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.6) * 0.045;
+  // Subtle grazing paper fiber sheen (soft matte, non-glossy)
+  float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.6) * 0.04;
 
   // Subtle aged paper edge darkening
   float edgeDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
-  float edgeWear = mix(0.92, 1.0, smoothstep(0.0, 0.045, edgeDist));
+  float edgeWear = mix(0.94, 1.0, smoothstep(0.0, 0.04, edgeDist));
 
-  // Combine directional shading with crease AO so folds and crumples read crisply in 3D
-  vec3 keyLight = vec3(1.02, 1.00, 0.97) * (0.52 + 0.56 * wrapDiffuse);
-  vec3 fillLight = vec3(0.92, 0.95, 1.00) * (fillDiffuse * 0.12);
-  vec3 color = albedo * (keyLight + fillLight) * vAo * edgeWear + vec3(0.98, 0.97, 0.94) * fresnel;
+  // Higher exposure + warm tone while preserving 3D fold & crease depth
+  vec3 keyLight = vec3(1.13, 1.08, 0.99) * (0.58 + 0.58 * wrapDiffuse);
+  vec3 fillLight = vec3(1.04, 1.00, 0.93) * (fillDiffuse * 0.14);
+  vec3 color = albedo * (keyLight + fillLight) * mix(0.84, 1.0, vAo) * edgeWear + vec3(1.0, 0.97, 0.91) * fresnel;
+
+  // Soft shoulder roll-off so highlights stay creamy paper-white instead of harsh clipping
+  color = color / (1.0 + max(color - vec3(0.90), vec3(0.0)) * 0.55);
 
   gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }
@@ -407,6 +442,8 @@ export class RxPaper3D {
       uProj: gl.getUniformLocation(p, 'uProj'),
       uModel: gl.getUniformLocation(p, 'uModel'),
       uNormalMat: gl.getUniformLocation(p, 'uNormalMat'),
+      uTime: gl.getUniformLocation(p, 'uTime'),
+      uFlex: gl.getUniformLocation(p, 'uFlex'),
       uCameraPos: gl.getUniformLocation(p, 'uCameraPos'),
       uLightDir: gl.getUniformLocation(p, 'uLightDir'),
       uAlbedo: gl.getUniformLocation(p, 'uAlbedo'),
@@ -494,13 +531,19 @@ export class RxPaper3D {
     const loc = this.#loc;
     const aspect = this.#canvas.width / Math.max(1, this.#canvas.height);
 
-    // Gentle organic 3D sway & float (mirrors RxCard3D feel, slightly tilted like a real sheet)
+    // Gentle organic 3D sway & float + coupled air-drag paper flex
     const ry = Math.sin(t * 0.64 + 1.1) * 0.22 + Math.sin(t * 0.29) * 0.04;
     const rx = Math.cos(t * 0.51 + 0.5) * 0.10 + Math.sin(t * 0.24) * 0.025;
     const rz = -0.04 + Math.sin(t * 0.39) * 0.02;
     const floatY = Math.sin(t * 0.96 + 0.8) * 0.022;
 
-    const camZ = 2.95;
+    // Angular velocity derivatives drive realistic flexible paper lag at edges/corners
+    const dry = Math.cos(t * 0.64 + 1.1) * 0.22 * 0.64 + Math.cos(t * 0.29) * 0.04 * 0.29;
+    const drx = -Math.sin(t * 0.51 + 0.5) * 0.10 * 0.51 + Math.cos(t * 0.24) * 0.025 * 0.24;
+    const flexX = -dry * 3.8;
+    const flexY = drx * 4.2;
+
+    const camZ = 2.58;
     const proj = mat4Perspective(32 * Math.PI / 180, aspect, 0.1, 20);
     const model = mat4Model(rx, ry, rz, 0, floatY, -camZ);
     const normalMat = mat3FromMat4(model);
@@ -515,6 +558,8 @@ export class RxPaper3D {
     gl.uniformMatrix4fv(loc.uProj, false, proj);
     gl.uniformMatrix4fv(loc.uModel, false, model);
     gl.uniformMatrix3fv(loc.uNormalMat, false, normalMat);
+    gl.uniform1f(loc.uTime, t);
+    gl.uniform2f(loc.uFlex, flexX, flexY);
     gl.uniform3f(loc.uCameraPos, 0, 0, 0);
     gl.uniform3f(loc.uLightDir, lx / lLen, ly / lLen, lz / lLen);
 

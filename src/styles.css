@@ -716,7 +716,8 @@ ul { padding: 0; list-style: none; }
 /* Archival 3D Crumpled Paper Prescription (Left Layer) */
 .rx-paper-3d-stage {
   position: relative;
-  width: min(460px, 100%);
+  width: min(530px, 100%);
+  transform: translate(-38px, -78px);
   display: flex;
   flex-direction: column;
   align-items: center;
