@@ -395,7 +395,7 @@ export class Info169View {
     this.#badgeEl.innerHTML = `
       <span class="info169-pulse-ring info169-pulse-1" aria-hidden="true"></span>
       <span class="info169-pulse-ring info169-pulse-2" aria-hidden="true"></span>
-      <svg class="info169-phone-icon" viewBox="4 4 28 28" width="74" height="74" fill="currentColor" aria-hidden="true">
+      <svg class="info169-phone-icon" viewBox="4 4 28 28" width="58" height="58" fill="currentColor" aria-hidden="true">
         <path d="M9.6 5.2c1.2-.8 2.8-.5 3.6.7l2.5 3.7c.7 1 .5 2.4-.4 3.2l-2 1.7c1.6 3.2 4.1 5.8 7.3 7.4l1.7-2c.8-.9 2.2-1.1 3.2-.4l3.7 2.5c1.2.8 1.5 2.4.7 3.6l-1.3 1.9c-1.3 1.9-3.7 2.7-6 2-8.2-2.6-14.7-9.1-17.3-17.3-.7-2.3.1-4.7 2-6l1.9-1.3z"/>
       </svg>
       <span class="info169-number">169</span>
@@ -413,7 +413,7 @@ export class Info169View {
     const qrBox = el('div', 'info169-qr-box');
     qrBox.innerHTML = `
       <div class="info169-qr-frame">
-        <img src="./assets/art/qr-169.svg" alt="QR tel:169" width="136" height="136" />
+        <img src="./assets/art/qr-169.svg" alt="QR tel:169" width="108" height="108" />
       </div>
       <div class="info169-qr-title">Позвонить<br />с телефона</div>
     `;

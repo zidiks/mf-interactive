@@ -8,7 +8,7 @@
 //       * ✊ Closed_Fist hold (0.70s): return to Search screen
 
 const OPEN_HOLD_MS = 650;
-const BACK_HOLD_MS = 700;
+const BACK_HOLD_MS = 1050;
 const HOLD_GRACE_MS = 220;
 const HOLD_RING_R = 16;
 const HOLD_RING_CIRC = 2 * Math.PI * HOLD_RING_R;
@@ -72,18 +72,9 @@ const DISTRICT_PHARMACIES = [
   { name: 'Аптека №215 г. Борисов', addr: 'г. Борисов, пр-т Революции, 3', phone: '8(0177) 78-86-44', hours: 'Будни: 08:00–20:00 · Сб–Вс: 09:00–17:00' },
 ];
 
-const ALL_ITEMS = [
-  { name: 'Лозартан-АМ таблетки п/о 50мг №30', maker: 'АмантисМед, Беларусь', price: 'от 5р. 39к.' },
-  { name: 'Невская Косметика Крем детский 40мл', maker: 'ОАО Невская Косметика', price: 'от 4р. 51к.' },
-  { name: 'Аскорбиновая кислота БАД 3г №10', maker: 'БиоЗдраВит, Беларусь', price: 'от 0р. 71к.' },
-  { name: 'Каптоприл таблетки 25мг №40', maker: 'Борисовский завод медпрепаратов', price: 'от 1р. 60к.' },
-  { name: 'Витэкс Живой шёлк Шампунь-шёлк', maker: 'Витэкс, Беларусь', price: 'от 5р. 86к.' },
-];
-
 const DETAIL_TABS = [
   { id: 'offers', label: 'Наличие' },
   { id: 'pharmacies', label: 'Все аптеки' },
-  { id: 'catalog', label: 'Все лекарства' },
 ];
 
 function el(tag, className, text) {
@@ -100,7 +91,6 @@ export class QrAppView {
   #phoneBody;
   #phoneTabsEl;
   #tabBtns = [];
-  #stepHintEl;
   #holdHud;
   #holdFill;
   #holdIcon;
@@ -304,29 +294,20 @@ export class QrAppView {
 
     const grid = el('div', 'qrapp-grid');
 
-    // LEFT COLUMN: Story + Benefits + Real Scannable QR to minfarm.by/app
+    // LEFT COLUMN: Large QR above title + Story + Benefits
     const left = el('div', 'qrapp-left');
     left.innerHTML = `
-      <div class="qrapp-eyebrow mono">ВМЕСТО СЕНСОРНЫХ СТОЕК · QR В ЗАЛЕ АПТЕКИ</div>
-      <h1 class="qrapp-title">Инфокиоск в&nbsp;вашем телефоне</h1>
-      <p class="qrapp-lead">В аптеках размещены QR-коды — наведите камеру смартфона и&nbsp;смотрите актуальные цены и&nbsp;наличие в&nbsp;этой и&nbsp;ближайших аптеках района.</p>
-      <ul class="qrapp-list">
-        <li><span class="qrapp-bullet"></span>Без очередей к терминалу — сервис открывается прямо в браузере</li>
-        <li><span class="qrapp-bullet"></span>Мгновенное сравнение цен по всем аптекам выбранного района</li>
-        <li><span class="qrapp-bullet"></span>Адреса, телефоны и актуальный режим работы каждой аптеки</li>
-      </ul>
-      <div class="qrapp-qr-card">
-        <div class="qrapp-qr-frame">
-          <img src="./assets/art/qr-minfarm-app.svg" alt="QR minfarm.by/app" width="102" height="102" />
-        </div>
-        <div class="qrapp-qr-copy">
-          <div class="qrapp-qr-domain">minfarm.by/app</div>
-          <div class="qrapp-qr-sub">Отсканируйте прямо сейчас с телефона — откроется реальный сервис поиска по аптекам</div>
-        </div>
+      <div class="qrapp-qr-hero">
+        <img src="./assets/art/qr-minfarm-app.svg" alt="QR https://minfarm.by/app/?region=2" width="176" height="176" />
       </div>
+      <h1 class="qrapp-title">Инфокиоск<br />в&nbsp;вашем телефоне</h1>
+      <p class="qrapp-lead">Наведите камеру на QR-код в зале аптеки и&nbsp;сразу увидите наличие и&nbsp;цены здесь и&nbsp;в&nbsp;ближайших аптеках района.</p>
+      <ul class="qrapp-list">
+        <li><span class="qrapp-bullet"></span>Без очередей к терминалу. Сервис открывается прямо в браузере</li>
+        <li><span class="qrapp-bullet"></span>Быстрое сравнение цен в наших аптеках текущего района</li>
+        <li><span class="qrapp-bullet"></span>Адреса, телефоны и режим работы каждой аптеки</li>
+      </ul>
     `;
-    this.#stepHintEl = el('div', 'qrapp-gesture-pill mono');
-    left.append(this.#stepHintEl);
 
     // RIGHT COLUMN: Live Interactive Smartphone Mockup (authentic minfarm.by/app UI)
     const right = el('div', 'qrapp-right');
@@ -388,7 +369,6 @@ export class QrAppView {
     });
 
     if (this.#mode === 'search') {
-      this.#stepHintEl.textContent = '← → выбрать препарат · 👍 открыть наличие в аптеках';
       this.#phoneBody.innerHTML = '';
       DRUGS.forEach((item, idx) => {
         const row = el('div', 'qrapp-drug-row');
@@ -410,7 +390,6 @@ export class QrAppView {
     }
 
     const tab = DETAIL_TABS[this.#tabIdx];
-    this.#stepHintEl.textContent = '← → вкладки (Наличие · Аптеки · Каталог) · ✊ назад к поиску';
 
     if (tab.id === 'offers') {
       const offersHtml = drug.offers.map(o => `
@@ -445,23 +424,6 @@ export class QrAppView {
           <div class="qrapp-selected-maker">Борисовский район · режим работы и телефоны</div>
         </div>
         ${listHtml}
-      `;
-    } else {
-      const catHtml = ALL_ITEMS.map(it => `
-        <div class="qrapp-drug-row">
-          <div class="qrapp-drug-main">
-            <div class="qrapp-drug-name">${it.name}</div>
-            <div class="qrapp-drug-maker">${it.maker}</div>
-          </div>
-          <div class="qrapp-drug-price">${it.price}</div>
-        </div>
-      `).join('');
-      this.#phoneBody.innerHTML = `
-        <div class="qrapp-selected-banner">
-          <div class="qrapp-selected-name">Все лекарства и товары</div>
-          <div class="qrapp-selected-maker">Актуальный ассортимент аптеки</div>
-        </div>
-        ${catHtml}
       `;
     }
   }
