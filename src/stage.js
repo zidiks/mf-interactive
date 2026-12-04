@@ -1,8 +1,10 @@
 import { AsciiBackground } from './ascii-bg.js';
 import { FortuneWheelView } from './fortune-wheel.js';
+import { Info169View } from './info-169.js';
 import { MODULES } from './modules.js';
 import { OnlinePharmacyView } from './online-pharmacy.js';
 import { PharmacyMapView } from './pharmacy-map.js';
+import { QrAppView } from './qr-app.js';
 import { RxCompareView } from './rx-compare.js';
 
 // Clean editorial circular pulse wave matching the 3D globe map aesthetic (zero ASCII squares!)
@@ -142,6 +144,8 @@ export class Stage {
   #fortuneView = null;
   #rxView = null;
   #onlineView = null;
+  #info169View = null;
+  #qrAppView = null;
   #toastTimer = null;
   #onOpenTopic;
   #onExitTopic;
@@ -212,6 +216,14 @@ export class Stage {
     return this.#onlineView;
   }
 
+  get info169View() {
+    return this.#info169View;
+  }
+
+  get qrAppView() {
+    return this.#qrAppView;
+  }
+
   setPoint(point) {
     this.point = point;
     const { x, y } = viewportCameraOrigin(point, this.width, this.height);
@@ -271,6 +283,14 @@ export class Stage {
       this.#onlineView.destroy();
       this.#onlineView = null;
     }
+    if (this.#info169View) {
+      this.#info169View.destroy();
+      this.#info169View = null;
+    }
+    if (this.#qrAppView) {
+      this.#qrAppView.destroy();
+      this.#qrAppView = null;
+    }
     if (!topic) {
       this.#bg?.setDimmed(false);
       this.#bg?.start();
@@ -300,6 +320,14 @@ export class Stage {
         capturePhoto: () => this.#capturePhoto(),
       });
       return this.#onlineView.element;
+    }
+    if (topic.interactive === 'info169') {
+      this.#info169View = new Info169View();
+      return this.#info169View.element;
+    }
+    if (topic.interactive === 'qrapp') {
+      this.#qrAppView = new QrAppView();
+      return this.#qrAppView.element;
     }
     return this.#buildInfoModuleScene(topic, step);
   }

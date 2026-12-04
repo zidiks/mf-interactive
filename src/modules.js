@@ -35,6 +35,24 @@ const modules = {
     width: 600,
     interactive: 'fortune',
   },
+  info169: {
+    id: 'info169',
+    name: 'Справочная аптек 169',
+    chip: 'Справочная аптек · 169',
+    title: ['СПРАВОЧНАЯ', 'АПТЕК 169'],
+    caption: 'Наличие, цены, бронирование и доставка препаратов в удобную аптеку по номеру 169',
+    width: 600,
+    interactive: 'info169',
+  },
+  qrapp: {
+    id: 'qrapp',
+    name: 'Инфокиоск по QR в аптеке',
+    chip: 'Инфокиоск · minfarm.by/app',
+    title: ['ИНФОКИОСК', 'В ТЕЛЕФОНЕ'],
+    caption: 'Ассортимент, цены и наличие в этой и ближайших аптеках по QR-коду без очереди',
+    width: 600,
+    interactive: 'qrapp',
+  },
 };
 
 export const HOME_MODULE = { id: 'home', name: 'Главный экран' };
